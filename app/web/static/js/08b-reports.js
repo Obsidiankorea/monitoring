@@ -26,7 +26,6 @@ const REP_SRC = {
   typhoon_meeting: [["기상전망(통보문)", "기상청"], ["태풍 정보 · 예측", "기상청 태풍"], ["구역 진입 시각", "예측 진로로 계산"], ["진로도 바탕", "기상청 태풍 지도 서버"]],
   gif: [["초단기 강수 예측 격자", "지도 서버"]], combo: [["강수 현황 · 예측", "지도 서버"]], alert: [["특보 현황 · 지도", "지도 서버"]],
 };
-const repView = () => repPref().view === "det" ? "det" : "grid";
 /* 여러 보고서를 한꺼번에 걸 수 있다 — 보고서 서버는 받은 차례대로 하나씩 만든다(작업끼리 자료 · 기록이 섞이지 않게).
    REP.jobs = {보고서 id: {name, job, t0(건 때), run(서버가 만들기 시작한 때 | null), exp(예상 초)}} · REP.busy = 하나라도 있나 */
 const repBusy = () => Object.keys(REP.jobs).length;
@@ -62,76 +61,97 @@ function repWhy(r) {
   if (d && !d.ready && !d.demo) return "재난상황보고서 서버 토큰이 없다";
   return "";
 }
-/* 17시 대기 표시 — 대기 중(시계) · 준비됨(✓, 누르면 저장해 둔 파일) · 그만둠(사유) */
+/* ── 재난기상(새 런처 webui) 모양 — 카드 격자 → 누르면 왼쪽 서랍(옵션 · 만들기) + 오른쪽 견본 쪽. 카드의 ▶ 는 저장해 둔 옵션으로 바로 ── */
+const REP_EXT = { gif: "gif", temp: "png", alert: "png", combo: "png", typhoon_brief: "html" };   /* 나머지는 한글(HWP) 한 장 */
+const repExt = r => REP_EXT[r.id] || "hwp";
+const REP_PLAY = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 4 13 8-13 8z"/></svg>';
+function repThumb(r) {
+  return r.thumb ? `<div class="real"><img src="img/reports/${escH(r.id)}.png" alt="" loading="lazy"></div>`
+    : repExt(r) === "hwp" ? `<div class="pg" aria-hidden="true"><i class="t"></i><i></i><i class="s"></i><i class="b"></i><i></i><i class="s"></i><i></i></div>`
+    : `<div class="pic" aria-hidden="true"></div>`;
+}
+/* 17시 대기 — 카드 · 서랍에 작은 칩(대기 중 시계 · 준비됨 ✓ · 그만둠) */
 function repWaitBadge(r) {
   const w = REP.w[r.id];
   if (!w) return "";
-  const t = w.state === "waiting" ? "17시 대기 중" : w.state === "ready" ? "17시 보고서 준비됨 — 눌러 받기" : "17시 대기 그만둠";
-  const tip = w.state === "waiting" ? `${w.until?.slice(11, 16)} 까지 1분마다 확인${w.status ? ` — 지금 ${w.status}` : ""}${w.tg ? " · 나오면 텔레그램으로" : ""}`
-    : w.state === "ready" ? `${w.at?.slice(11, 16)} 에 만들었다${w.tg_st === "ok" ? " · 텔레그램으로 보냈다" : w.tg_st ? ` · 텔레그램 실패` : ""}` : w.why || "";
-  return `<div class="rt-w ${escH(w.state)}" title="${escH(tip)}">${w.state === "ready" ? "✓" : REP_CLK}<span>${escH(t)}</span>`
-    + `<button type="button" data-wx="${escH(r.id)}" aria-label="${escH(`${r.name} 17시 대기 ${w.state === "waiting" ? "취소" : "지우기"}`)}">${w.state === "waiting" ? "취소" : "지우기"}</button></div>`;
+  const t = w.state === "waiting" ? "17시 대기 중" : w.state === "ready" ? "17시 보고서 준비됨" : "17시 대기 그만둠";
+  const tip = w.state === "waiting" ? `${w.until?.slice(11, 16)} 까지 1분마다 확인${w.status ? ` — 지금 ${w.status}` : ""}`
+    : w.state === "ready" ? `${w.at?.slice(11, 16)} 에 만들었다 — ▶ 로 받는다` : w.why || "";
+  return `<span class="wb ${escH(w.state)}" title="${escH(tip)}">${w.state === "ready" ? "✓" : REP_CLK}${escH(t)}</span>`;
 }
-function repTile(r) {
-  const J = REP.jobs[r.id], why = repWhy(r), busy = !!J, off = !!why || busy, d = REP.d || {}, w = REP.w[r.id], rd = w?.state === "ready";
-  const th = `<span class="th">${r.thumb ? `<img src="img/reports/${escH(r.id)}.png" alt="" loading="lazy">` : ""}`
-    + `<i class="ph" aria-hidden="true"><b></b><u></u><u></u><u></u><u></u><u></u></i>`
-    + (busy ? `<em class="run" role="status"><i class="ldbar"><i></i></i>${J.run ? `만드는 중 · <span class="sec" data-sec="${escH(r.id)}">${Math.round((Date.now() - J.run) / 1000)}</span>초` : "차례 기다림"}</em>` : "")
-    + (!r.ready ? `<em class="soon${r.broken ? " bad" : ""}">${r.broken ? "안 됨" : "준비 중"}</em>` : "") + (r.ready && repChanged(r) ? `<em class="chg" title="기본값과 다른 옵션이 있다">옵션</em>` : "") + `</span>`;
-  const lab = rd ? `${r.name} — 17시 보고서 받기` : `${r.name} 받기${why ? ` — ${why}` : ""}`;
-  return `<div class="rt${busy ? " busy" : ""}${r.ready ? "" : " off"}${w ? ` w-${escH(w.state)}` : ""}" data-id="${escH(r.id)}" draggable="true">`
-    + `<button type="button" class="rt-main" data-get="${escH(r.id)}"${off && !rd && !r.compose ? " disabled" : ""} title="${escH(rd ? "저장해 둔 17시 보고서를 받는다" : r.compose ? `${r.name} 작성 — 문구를 골라 만든다` : why || `${r.name} 받기 · 오른쪽 누름: 옵션`)}" aria-label="${escH(r.compose ? `${r.name} 작성 창 열기` : lab)}">`
-    + `${th}<span class="nm"><b>${escH(r.name)}${r.meta?.memo ? ` <i class="mm" title="${escH(r.meta.memo)}">메모</i>` : ""}</b><small>${escH(r.desc)}</small></span></button>`
-    + (r.ready && !r.compose ? `<button type="button" class="rt-tg" data-tg="${escH(r.id)}"${off || !d.tg ? " disabled" : ""} aria-label="${escH(`${r.name} 텔레그램으로 보내기`)}"`
-      + ` title="${escH(why || (d.tg ? "텔레그램으로 보내기만(받지 않음)" : "텔레그램 키가 없다 — 설정 › API 키"))}">${REP_TG}</button>`
-      : "") + (r.ready ? `<button type="button" class="rt-op${r.compose ? " cm" : ""}" data-op="${escH(r.id)}" aria-label="${escH(`${r.name} ${r.compose ? "작성 창" : "옵션"}`)}" title="${r.compose ? "작성 창" : "옵션"} — 타일 오른쪽 누름 · Shift+F10 과 같다">⚙</button>` : "")
-    + (!r.brief ? `<button type="button" class="rt-sp" data-sp="${escH(r.id)}" aria-label="${escH(`${r.name} 샘플 — 기간 정해 만들기 · 지난 호우 때 보고서`)}" title="샘플 — 기간을 정해 만들기 · 지난 호우 때 만든 보고서 보기">샘플</button>` : "")
-    + repWaitBadge(r) + `</div>`;
+function repCard(r) {
+  const J = REP.jobs[r.id], why = repWhy(r), w = REP.w[r.id], rd = w?.state === "ready", ext = repExt(r);
+  const badge = J ? `<em class="run" role="status">${J.run ? `만드는 중 · ${repPct(J)}%` : "차례 기다림"}</em>`
+    : !r.ready ? `<em class="soon${r.broken ? " bad" : ""}">${r.broken ? "안 됨" : "준비 중"}</em>` : repChanged(r) ? `<em class="chg" title="기본값과 다른 옵션이 있다">옵션</em>` : "";
+  const mkOff = (!!why && !rd) || !!J;
+  const mkTip = J ? "만드는 중" : rd ? "17시 보고서 받기" : why || (r.compose ? "작성 창 열기" : r.brief ? "샘플 링크 받기" : "저장해 둔 옵션으로 바로 만들기");
+  return `<div class="card${r.id === REP.dr ? " sel" : ""}${r.ready ? "" : " off"}${J ? " busy" : ""}" data-id="${escH(r.id)}" tabindex="0" role="button" draggable="true"`
+    + ` aria-label="${escH(`${r.name} — 옵션 · 만들기`)}" title="${escH(r.desc)}">`
+    + `<div class="th">${repThumb(r)}${badge}</div>`
+    + `<div class="cb"><b><span class="tag ${ext}">${ext.toUpperCase()}</span>${escH(r.name)}${r.meta?.memo ? ` <i class="mm" title="${escH(r.meta.memo)}">메모</i>` : ""}</b>`
+    + `<div class="cf">${repWaitBadge(r)}<span class="sp"></span><button type="button" class="mk" data-mk="${escH(r.id)}"${mkOff ? " disabled" : ""} title="${escH(mkTip)}" aria-label="${escH(`${r.name} ${mkTip}`)}">${REP_PLAY}</button></div></div></div>`;
 }
-/* 자세히 — 왼쪽 목록 한 줄(고르기만, 받기는 오른쪽 창에서) */
-function repDli(r) {
-  const J = REP.jobs[r.id], D = REP.done[r.id];
-  const st = J ? (J.run ? `만드는 중 · ${repPct(J)}%` : "차례 기다림") : D ? (D.ok ? "다 됐다" : "만들지 못했다") : r.brief ? "샘플받기" : r.ready ? r.group : r.broken ? "안 됨" : "준비 중";
-  return `<button type="button" class="dli${r.id === REP.sel ? " on" : ""}${r.ready ? "" : " off"}" role="option" aria-selected="${r.id === REP.sel}" data-sel="${escH(r.id)}" data-id="${escH(r.id)}" draggable="true">`
-    + `<span class="mi">${r.thumb ? `<img src="img/reports/${escH(r.id)}.png" alt="" loading="lazy">` : ""}</span>`
-    + `<span class="dn"><b>${escH(r.name)}</b><small>${escH(st)}</small></span>${J ? `<i class="spin" aria-hidden="true"></i>` : D && !D.ok ? `<i class="x" aria-hidden="true">!</i>` : ""}</button>`;
-}
-/* 자세히 — 오른쪽 창: 개요 · 받기 단추 · 끌어오는 자료. 만드는 동안은 받은 자료의 기준 시각이 한 줄씩 들어온다 */
-function repDet(r) {
-  if (!r) return `<p class="mute">왼쪽에서 보고서를 고른다</p>`;
-  const J = REP.jobs[r.id], D = REP.done[r.id], P = J?.prog, why = repWhy(r), w = REP.w[r.id];
+/* 서랍 — 머리(그림 · 이름 · 샘플 · 만들기 · 닫기) + 상태 · 옵션 · 17시 대기 · 끌어오는 자료 · 참고자료와 메모 */
+function repSrcRows(r) {
+  const J = REP.jobs[r.id], D = REP.done[r.id], P = J?.prog;
   const row = (key, cls, name, src, at) => `<li class="${cls}${REP.seen.has(key) ? "" : " nw"}" data-nw="${escH(key)}"><i class="dot" aria-hidden="true"></i>`
     + `<span>${escH(name)}${src ? `<em class="src">${escH(src)}</em>` : ""}</span><span class="at">${escH(at || "")}</span></li>`;
   const plain = (cls, at) => (REP_SRC[r.id] || []).map(([n, s]) => `<li class="${cls}"><i class="dot" aria-hidden="true"></i><span>${escH(n)}<em class="src">${escH(s)}</em></span><span class="at">${at}</span></li>`).join("");
-  let rows, head;
   if (J) {
-    head = "받는 자료 · 기준 시각";
     const bs = (P?.basis || []).map((b, i) => row(`${r.id}|${J.t0}|b${i}`, b.warn ? "bad" : "ok", b.name, "", b.at));
     const cs = (P?.calls || []).map(c => row(`${r.id}|${J.t0}|c${c.label}`, P.last?.label === c.label && P.last.ago <= 5 ? "run" : c.fail ? "bad" : "ok",
       c.label, "기상청", `${c.ok}건${c.fail ? ` · 실패 ${c.fail}` : ""}`));
-    rows = bs.concat(cs).join("") || plain("run", J.run ? "받는 중" : "기다림");
-  } else if (D) {
-    head = D.ok ? "이번에 쓴 자료 · 기준 시각" : "만들지 못했다";
-    rows = (D.basis || []).map((b, i) => row(`${r.id}|d${D.t}|${i}`, b.warn ? "bad" : "ok", b.name, "", b.at)).join("");
-  } else {
-    head = "끌어오는 자료";
-    rows = plain("", "");
+    return ["받는 자료 · 기준 시각", bs.concat(cs).join("") || plain("run", J.run ? "받는 중" : "기다림")];
   }
+  if (D) return [D.ok ? "이번에 쓴 자료 · 기준 시각" : "만들지 못했다", (D.basis || []).map((b, i) => row(`${r.id}|d${D.t}|${i}`, b.warn ? "bad" : "ok", b.name, "", b.at)).join("")];
+  return ["끌어오는 자료", plain("", "")];
+}
+function repDrawer(r) {
+  const J = REP.jobs[r.id], D = REP.done[r.id], P = J?.prog, why = repWhy(r), w = REP.w[r.id], rd = w?.state === "ready", d = REP.d || {};
   const st = J ? (J.run ? `만드는 중 · ${Math.round((Date.now() - J.run) / 1000)}초 · ${P?.last && P.last.ago <= 5 ? `'${P.last.label}' 받는 중` : (P?.calls || []).length ? "받은 자료로 파일을 만드는 중" : "준비 중"}` : "차례 기다림 — 앞 보고서가 끝나면 시작한다")
-    : D ? D.text : why || (w?.state === "ready" ? "17시 보고서가 준비돼 있다" : "");
-  const rd = w?.state === "ready", off = !!why && !rd && !r.compose;
-  return `<div class="dh">${r.thumb ? `<img src="img/reports/${escH(r.id)}.png" alt="">` : `<span class="th"><i class="ph" aria-hidden="true"><b></b><u></u><u></u><u></u></i></span>`}
-      <div><small class="mute">${escH(r.group)}</small><h3>${escH(r.name)}</h3><p>${escH(r.desc)}</p></div></div>
-    <div class="da"><button type="button" class="pri" data-get="${escH(r.id)}"${off || J ? " disabled" : ""}>${J ? "만드는 중…" : rd ? "17시 보고서 받기" : r.compose ? "작성하고 만들기" : D ? "다시 만들기" : "만들어 받기"}</button>`
-    + (r.ready && !r.compose ? `<button type="button" data-tg="${escH(r.id)}"${off || J || !REP.d?.tg ? " disabled" : ""}>텔레그램으로</button>` : "")
-    + (r.ready ? `<button type="button" data-op="${escH(r.id)}">${r.compose ? "작성 창" : "옵션"}</button>` : "")
-    + (!r.brief ? `<button type="button" data-sp="${escH(r.id)}">샘플</button>` : "") + `</div>
-    ${J ? `<div class="dpb" style="--p:${repPct(J)}%"><i></i></div>` : ""}<p class="dst${D && !D.ok ? " bad" : ""}" role="status">${escH(st)}</p>
+    : D ? D.text : why || (rd ? "17시 보고서가 준비돼 있다 — 만들기를 누르면 받는다" : "");
+  const goOff = (!!why && !rd) || !!J;
+  const go = J ? "만드는 중…" : rd ? "17시 보고서 받기" : r.compose ? "작성하고 만들기" : r.brief ? "샘플 받기" : D?.ok ? "다시 만들기" : "만들기";
+  const [head, rows] = repSrcRows(r);
+  const v = repVals(r), secs = [...new Set(r.opts.map(o => o.sec || "옵션"))];
+  const opts = r.compose ? `<div class="fs"><b>작성</b><div class="hint">재난 종류 · 기간 · 회의 제목과 Ⅱ장 문구(중점 유의사항 · 조치계획)를 작성 창에서 고른다. 고른 것은 이 브라우저에 기억한다.</div>
+      <div class="row"><button type="button" class="btn" data-cmo="${escH(r.id)}">작성 창 열기</button></div></div>`
+    : r.brief || !r.opts.length ? `<div class="fs"><b>옵션</b><div class="hint">${r.brief ? "가상 4기관 자료로 만든 샘플 브리핑 — 휴대폰으로 여는 공개 링크를 만든다." : "고칠 옵션이 없다 — 보고서 서버 설정대로 만든다."}</div></div>`
+    : `<form id="rep-of" data-rid="${escH(r.id)}" onsubmit="return false">${secs.map(s => `<div class="fs"><b>${escH(s)}</b>${r.opts.filter(o => (o.sec || "옵션") === s).map(o => repField(o, v[o.key])).join("")}</div>`).join("")}</form>
+      <div class="row ofr"><button type="button" class="btn sm" id="rep-o0">기본값으로</button><button type="button" class="btn sm" id="rep-os">저장</button><span class="msg" id="rep-om" role="status"></span></div>`;
+  const wait = r.wait ? `<div class="fs wt"><b>17시 발표 대기</b><div class="hint">통보문 · 단기예보(육상)가 오늘 17시 발표로 나올 때까지 서버가 1분마다 확인하다가, 나오면 17시 기준으로 만들어 둔다 — 창을 닫아도 된다. 18:30 까지 안 나오면 그만둔다.</div>
+      <div class="row">${w?.state === "waiting" ? `<button type="button" class="btn" id="rep-wx">17시 대기 취소</button><span class="hint">대기 중 — ${escH(w.until?.slice(11, 16) || "")} 까지${w.status ? ` · 지금 ${escH(w.status)}` : ""}</span>`
+        : `<button type="button" class="btn" id="rep-wgo"${d.demo || !d.ready ? " disabled" : ""}>17시 발표 대기 걸기</button><span class="hint">${d.demo ? "시연 화면에서는 걸지 않는다" : !d.ready ? "서버 토큰이 없다" : rd ? "준비된 것이 있다 — 다시 걸면 새로 기다린다" : "지금 옵션으로 만든다"}</span>`}</div></div>` : "";
+  return `<div class="dh"><div class="th">${repThumb(r)}</div><div class="dt"><b id="rep-dn">${escH(r.name)}</b><small>${escH(r.desc)}</small></div>
+      <div class="dha">${!r.brief ? `<button type="button" class="btn" data-sp="${escH(r.id)}" title="기간을 정해 만들기 · 지난 호우 때 만든 보고서 보기">샘플</button>` : ""}
+        <button type="button" class="btn pri" id="rep-go"${goOff ? " disabled" : ""} title="만들기 (Ctrl + Enter)">${REP_PLAY}${escH(go)}</button>
+        <button type="button" class="ic" id="rep-drx" title="닫기 (Esc)" aria-label="서랍 닫기">✕</button></div></div>
+    ${J ? `<div class="dpb" style="--p:${repPct(J)}%"><i></i></div>` : ""}${st ? `<p class="dst${D && !D.ok ? " bad" : ""}" role="status">${escH(st)}</p>` : ""}
     ${REP.share[r.id] ? `<div class="shr"><b>📱 휴대폰 브리핑</b><a href="${escH(REP.share[r.id])}" target="_blank" rel="noopener">${escH(REP.share[r.id])}</a>
       <button type="button" data-shr="copy" data-rid="${escH(r.id)}">링크 복사</button><button type="button" data-shr="send" data-rid="${escH(r.id)}">카톡 등으로 보내기</button>
-      <span class="mute">로그인 없이 열린다</span></div>` : ""}
-    ${rows ? `<h4>${head}</h4><ul class="dsrc">${rows}</ul>` : ""}
-    ${repMetaView(r)}`;
+      <span class="hint">로그인 없이 열린다</span></div>` : ""}
+    <div class="db">${opts}${wait}
+      ${rows ? `<div class="fs"><b>${escH(head)}</b><ul class="dsrc">${rows}</ul></div>` : ""}
+      <div class="fs">${repMetaView(r)}</div></div>`;
+}
+/* 오른쪽 — 고른 보고서 견본 쪽(지난 호우 때 만든 샘플이 있으면 쪽마다, 없으면 썸네일 크게) */
+function repPreview(r) {
+  const sp = r.spl;
+  if (sp?.pages) return `<div class="pvh"><b>견본</b><small>${escH(sp.case || "지난 호우 때 만든 보고서")}</small><a class="btn sm" href="/api/reports/sample/${escH(r.id)}" download>파일 받기 (.${escH(sp.ext)})</a></div>`
+    + Array.from({ length: sp.pages }, (_, i) => `<a href="/api/reports/sample/${escH(r.id)}/${i + 1}.png" target="_blank" rel="noopener" title="${i + 1}쪽 크게 보기"><img src="/api/reports/sample/${escH(r.id)}/${i + 1}.png" alt="${escH(`${r.name} 견본 ${i + 1}쪽`)}" loading="lazy"></a>`).join("");
+  if (sp && /^(png|gif|jpg)$/.test(sp.ext)) return `<div class="pvh"><b>견본</b><small>${escH(sp.case || "")}</small></div><img src="/api/reports/sample/${escH(r.id)}" alt="${escH(`${r.name} 견본`)}">`;
+  if (r.thumb) return `<div class="pvh"><b>견본</b><small>보고서 첫 쪽 모양</small></div><img src="img/reports/${escH(r.id)}.png" alt="${escH(`${r.name} 견본`)}">`;
+  return `<p class="empty">이 보고서는 아직 견본이 없다</p>`;
+}
+/* 작업표시줄 — 만드는 중 · 기다리는 보고서마다 칩(이름 · 진행 막대 · %), 누르면 그 보고서 서랍 */
+function repTaskbar() {
+  const L = Object.entries(REP.jobs);
+  const chips = L.map(([id, J]) => { const p = repPct(J); return `<button type="button" class="tbj${J.run ? "" : " wait"}" data-tbj="${escH(id)}" title="${escH(`${J.name} — 누르면 자세히`)}">`
+    + `<span class="nm">${escH(J.name)}</span><span class="mini"><i style="--p:${J.run ? p : 0}%"></i></span><b>${J.run ? `${p}%` : "대기"}</b></button>`; }).join("");
+  const msg = REP.msg?.text || (L.length ? "여러 개를 걸어 두면 차례대로 만든다 — 창을 닫아도 계속, 끝나면 저절로 받는다"
+    : "카드를 누르면 옵션 · ▶ 는 저장해 둔 옵션으로 바로 · 오른쪽 누름(길게 누름)은 메뉴 — 폴더 옮기기 · 참고자료와 메모");
+  return `<footer class="taskbar"><div class="tbjobs">${chips}</div><span class="status${REP.msg && !REP.msg.ok ? " bad" : ""}" role="status">${escH(msg)}</span><span class="sp"></span>`
+    + `${REP.bs0 ? `<button type="button" class="tbi" id="rep-bsv" title="자료 기준 — 지난번 보고서가 쓴 기상청 자료 시각" aria-label="자료 기준"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="8" ry="2.5"/><path d="M4 5.5v6c0 1.4 3.6 2.5 8 2.5s8-1.1 8-2.5v-6M4 11.5v6c0 1.4 3.6 2.5 8 2.5s8-1.1 8-2.5v-6"/></svg></button>` : ""}</footer>`;
 }
 /* 사용자가 적은 참고자료 · 메모(서버 전체에 하나) — 자세히 창 아래 */
 function repMetaView(r) {
@@ -142,10 +162,8 @@ function repMetaView(r) {
     + (m.at ? `<p class="mute mtat">${escH(m.by ? `${m.by} · ` : "")}${escH(m.at)}</p>` : refs.length || m.memo ? "" : `<p class="mute">이 보고서에 대한 참고자료(어디서 무엇을 가져오는지) · 메모를 적어 둘 수 있다</p>`);
 }
 function repSettings() {
-  const d = REP.d || {}, p = repPref();
-  return `<div class="set" id="rep-set"><b>전체 설정</b>`
-    + `<label class="ck"><input type="checkbox" id="rep-tg"${p.tg ? " checked" : ""}${d.tg ? "" : " disabled"}> 받을 때 텔레그램에도 보내기${d.tg ? "" : ` <span class="mute">— 텔레그램 키가 없다</span>`}</label>`
-    + `<p class="mute">보고서별 옵션은 타일을 오른쪽 눌러(또는 타일의 ⚙) 연다 · 이 브라우저에만 기억한다.</p>` + repLogos() + `</div>`;
+  return `<div class="set fs" id="rep-set"><b>전체 설정</b>`
+    + `<p class="hint">보고서별 옵션은 카드를 눌러 서랍에서 고친다 · 이 브라우저에만 기억한다.</p>` + repLogos() + `</div>`;
 }
 /* 로고 — 보고서 [로고] 칸 그림(재난상황보고서 서버 /config/logos + 기본). 고르면 서버 전체에 걸린다(이 브라우저만이 아니다) */
 function repLogos() {
@@ -184,22 +202,7 @@ function repOpDraw() {
   const r = repById(REP.op), box = $("rep-op");
   if (!r) { box.hidden = true; return; }
   if (r.compose) return repCmDraw(r);
-  const v = repVals(r), secs = [...new Set(r.opts.map(o => o.sec || "옵션"))], d = REP.d || {}, w = REP.w[r.id];
-  const wait = r.wait ? `<fieldset class="sec wt"><legend>17시 발표 대기</legend>
-      <p class="mute">통보문 · 단기예보(육상)가 오늘 17시 발표로 나올 때까지 서버가 1분마다 확인하다가, 나오면 17시 기준으로 만들어 둔다 — 창을 닫아도 된다. 18:30 까지 안 나오면 그만둔다.</p>
-      <label class="ck"><input type="checkbox" id="rep-wtg"${w ? (w.tg ? " checked" : "") : (repPref().tg ? " checked" : "")}${d.tg ? "" : " disabled"}> 나오면 텔레그램으로 보내기${d.tg ? "" : ` <span class="mute">— 텔레그램 키가 없다</span>`}</label>
-      <div class="row">${w?.state === "waiting" ? `<button type="button" id="rep-wx">17시 대기 취소</button><span class="mute">대기 중 — ${escH(w.until?.slice(11, 16) || "")} 까지${w.status ? ` · 지금 ${escH(w.status)}` : ""}</span>`
-        : `<button type="button" id="rep-wgo"${d.demo || !d.ready ? " disabled" : ""}>17시 발표 대기 걸기</button><span class="mute">${d.demo ? "시연 화면에서는 걸지 않는다" : !d.ready ? "서버 토큰이 없다" : w?.state === "ready" ? "준비된 것이 있다 — 다시 걸면 새로 기다린다" : "지금 옵션으로 만든다"}</span>`}</div></fieldset>` : "";
-  box.hidden = false;
-  box.innerHTML = `<div class="op" role="dialog" aria-modal="true" aria-labelledby="rep-op-t" tabindex="-1">
-    <div class="oh">${r.thumb ? `<img src="img/reports/${escH(r.id)}.png" alt="">` : `<i class="ph" aria-hidden="true"></i>`}<div><b id="rep-op-t">${escH(r.name)} 옵션</b><small class="mute">${escH(r.desc)}</small></div>
-      <button type="button" id="rep-opx" aria-label="옵션 닫기 (Esc)" title="닫기 (Esc)">✕</button></div>
-    <form class="ob" id="rep-of">${secs.map(s => `<fieldset class="sec"><legend>${escH(s)}</legend>${r.opts.filter(o => (o.sec || "옵션") === s).map(o => repField(o, v[o.key])).join("")}</fieldset>`).join("")
-      || `<p class="mute">이 보고서는 고칠 옵션이 없다</p>`}${wait}</form>
-    <p class="msg" id="rep-om" role="status"></p>
-    <div class="of"><button type="button" id="rep-o0">기본값으로</button><span class="sp"></span><button type="button" id="rep-os">저장</button>
-      <button type="button" id="rep-og" class="pri"${repWhy(r) ? " disabled" : ""}>저장하고 받기</button></div></div>`;
-  box.querySelector(".op").focus();
+  box.hidden = true;                                           /* 옵션은 서랍 안 — 이 창은 작성 창(상황판단회의)만 */
 }
 /* ── 샘플 창 — 바로 만들지 않고 기간부터(기본 어제 00시 ~ 지금, 기간이 없는 보고서는 기준 일시 = 지금) + 지난 호우 때 미리 만들어 둔 보고서(쪽 그림 · 파일).
    샘플 파일은 서버 state/snaps/_reports(시연과 같은 것) — 등록부 listing 의 spl {ext, pages, case} */
@@ -245,8 +248,21 @@ function repSpGo() {
   if (r.compose) { repCmOpts(r, over); return repOpOpen(id, true); }   /* 상황판단회의 — 기간을 넣고 작성 창으로(넣은 기간은 둔다) */
   repRun(id, "dl", over);
 }
+/* 서랍 열기 · 닫기 — 옵션은 서랍 안(재난기상처럼). 작성 창이 있는 보고서(상황판단회의)만 아래 작성 창을 띄운다 */
+function repDrOpen(id) {
+  if (!repById(id)) return;
+  REP.dr = id; REP.msg = null;
+  repDraw();
+  const b = $("rep").querySelector(".body"); if (b) b.scrollTop = 0;
+  ($("rep-of")?.querySelector("input, select") || $("rep-go") || $("rep-drx"))?.focus();
+}
+function repDrClose() {
+  const id = REP.dr; REP.dr = null; repDraw();
+  $("rep").querySelector(`.card[data-id="${CSS.escape(id || "")}"]`)?.focus();
+}
 function repOpOpen(id, keep) {
   const r = repById(id);
+  if (r && !r.compose) return repDrOpen(id);
   if (!r || !r.ready || REP.op === id) return;
   REP.opBack = document.activeElement; REP.op = id;
   if (r.compose && !keep) {                                    /* 작성 창은 열 때마다 지금 기준 — 지난번 기간 · 고친 제목은 버린다(재난 종류 · 고른 문구는 둔다) */
@@ -420,8 +436,7 @@ function repCmDraw(r, focus) {
         <ul class="cdl">${cand.html}</ul></aside>` : ""}
     </div>
     <p class="msg" id="rep-om" role="status">${why ? escH(why) : ""}</p>
-    <div class="of"><span class="sp"></span><button type="button" id="rep-ctg"${why || !d.tg ? " disabled" : ""} title="${escH(d.tg ? "텔레그램으로 보내기만" : "텔레그램 키가 없다 — 설정 › API 키")}">텔레그램으로</button>
-      <button type="button" id="rep-cgo" class="pri"${why ? " disabled" : ""}>만들어 받기</button></div></div>`;
+    <div class="of"><span class="sp"></span><button type="button" id="rep-cgo" class="pri"${why ? " disabled" : ""}>만들어 받기</button></div></div>`;
   REP_CMV.anim = false;
   for (const [k, t] of Object.entries(sc)) { const el = box.querySelector(k); if (el) el.scrollTop = t; }
   ((fk && [...box.querySelectorAll(fk)].find(x => x.offsetParent)) || box.querySelector(".op")).focus();
@@ -555,34 +570,40 @@ function repCmChange(t, r) {
     return repCmDraw(r);
   }
 }
+/* 기준 일시 — 손으로 고치지 않았으면 늘 지금(재난기상과 같다). 고정하면 기준 칸(tm)이 있는 보고서에 그 시각을 넘긴다 */
+const repNowT = () => { const d = new Date(), p = n => String(n).padStart(2, "0"); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}`; };
+const repBase = () => (REP.pin && REP.base) || repNowT();
 function repDraw() {
   const d = REP.d, list = d?.reports || [], gs = d?.groups || [];
-  if (gs.length && REP.g !== "*" && !gs.includes(REP.g)) REP.g = gs[0];
+  if (!REP.g) REP.g = "*";                                                         /* 처음은 전체(재난기상처럼) */
+  if (gs.length && REP.g !== "*" && !gs.includes(REP.g)) REP.g = "*";
   const shown = REP.g === "*" ? list : list.filter(r => r.group === REP.g);      /* '*' = 전체(폴더 아님 — 끌어 놓기 · 메뉴 없음) */
-  const empty = !d ? "목록을 받는 중…" : d.err ? `목록을 받지 못했다 — ${d.err}` : "이 폴더에는 아직 보고서가 없다";   /* 위 안내 줄은 뺐다(사용자 요청) — 키가 없으면 받을 때 오류로 알린다 */
-  const det = repView() === "det";
-  if (det && !shown.some(r => r.id === REP.sel)) REP.sel = (shown.find(r => r.ready) || shown[0] || list[0])?.id || null;
-  const wide = det && !!(REP.jobs[REP.sel] || REP.done[REP.sel]);
-  $("rep").innerHTML = `<div class="box${det ? " det" : ""}${det && REP.wide ? " wide" : ""}" role="dialog" aria-modal="true" aria-labelledby="rep-t" tabindex="-1">
-    <div class="top"><b id="rep-t">보고서</b><nav aria-label="묶음"><button type="button" data-gall="1" aria-pressed="${REP.g === "*"}" class="${REP.g === "*" ? "on" : ""}">전체 <i>${list.length}</i></button>${gs.map(g => { const n = list.filter(r => r.group === g).length;
-      return `<button type="button" data-g="${escH(g)}" aria-pressed="${g === REP.g}" class="${g === REP.g ? "on" : ""}" title="오른쪽 누름(길게 누름): 이름 · 차례 · 지우기 · 보고서를 끌어 놓으면 이 폴더로">${escH(g)} <i>${n}</i></button>`; }).join("")}<button type="button" class="gadd" data-gadd="1" aria-label="새 폴더" title="새 폴더">＋</button></nav><span class="sp"></span>
-      <div class="vw" role="group" aria-label="보기">${[["grid", "목록"], ["det", "자세히"]].map(([k, t]) => `<button type="button" data-vw="${k}" aria-pressed="${repView() === k}" class="${repView() === k ? "on" : ""}">${t}</button>`).join("")}</div>
-      <button type="button" id="rep-cog" class="${REP.set ? "on" : ""}" aria-expanded="${REP.set}" aria-controls="rep-set" aria-label="전체 설정" title="전체 설정 — 받을 때 텔레그램에도">⚙</button>
-      <button type="button" id="rep-x" aria-label="닫기 (Esc)" title="닫기 (Esc)">✕</button></div>
-    ${REP.set ? repSettings() : ""}
-    ${det ? `<div class="dv"><div class="dl" role="listbox" aria-label="보고서">${shown.map(repDli).join("") || `<p class="mute">${escH(empty)}</p>`}</div>
-      <section class="dp${REP.sel !== REP.drawn ? " in" : ""}" aria-live="polite">${repDet(repById(REP.sel))}</section></div>`
-      : `<div class="grid">${shown.map(repTile).join("") || `<p class="mute">${escH(empty)}</p>`}</div>`}
-    <p class="msg${REP.msg && !REP.msg.ok ? " bad" : ""}" role="status">${escH(REP.msg?.text || (repBusy() ? "보고서 서버가 만드는 중 — 여러 개를 걸어 두면 차례대로 만든다. 창을 닫아도(✕) 계속, 오른쪽 위에 진행이 보이고 끝나면 저절로 받는다" : "타일을 누르면 받는다 · 오른쪽 누름(길게 누름)은 메뉴 — 옵션 · 폴더 옮기기 · 참고자료와 메모 · 끌어서 폴더 탭에 놓아도 옮겨진다"))}</p></div>
+  const empty = !d ? "목록을 받는 중…" : d.err ? `목록을 받지 못했다 — ${d.err}` : "이 폴더에는 아직 보고서가 없다";
+  const cur = repById(REP.dr);
+  if (REP.dr && !cur && d) REP.dr = null;
+  /* 서랍 옵션 칸은 2초마다 다시 그려도 고치던 글이 날아가지 않게 — 같은 보고서면 그 자리를 그대로 옮겨 붙인다 */
+  const keep = $("rep-of")?.dataset.rid === REP.dr ? $("rep-of") : null, act = keep?.contains(document.activeElement) ? document.activeElement : null;
+  const sel = act && "selectionStart" in act ? [act.selectionStart, act.selectionEnd] : null;
+  $("rep").innerHTML = `<div class="jw" role="dialog" aria-modal="true" aria-labelledby="rep-t" tabindex="-1">
+    <div class="jtop"><h2 id="rep-t" title="카드를 누르면 옵션 · ▶ 는 기본 옵션으로 바로">보고서</h2>
+      <label class="when" title="기준 일시 — 기준 칸이 있는 보고서가 이 시각 기준으로 만들어진다. 고치지 않으면 늘 지금"><small>기준</small><input type="datetime-local" id="rep-dt" value="${escH(repDt(repBase()))}" aria-label="기준 일시"><button type="button" id="rep-now"${REP.pin ? "" : " disabled"}>지금</button></label>
+      <span class="sp"></span>
+      <div class="tabs" role="tablist" aria-label="묶음"><button type="button" role="tab" data-gall="1" aria-selected="${REP.g === "*"}" class="${REP.g === "*" ? "on" : ""}">전체<i>${list.length}</i></button>${gs.map(g =>
+        `<button type="button" role="tab" data-g="${escH(g)}" aria-selected="${g === REP.g}" class="${g === REP.g ? "on" : ""}" title="오른쪽 누름(길게 누름): 이름 · 차례 · 지우기 · 보고서를 끌어 놓으면 이 폴더로">${escH(g)}<i>${list.filter(r => r.group === g).length}</i></button>`).join("")}<button type="button" class="gadd" data-gadd="1" aria-label="새 폴더" title="새 폴더">＋</button></div>
+      <button type="button" class="ic${REP.set ? " on" : ""}" id="rep-cog" aria-expanded="${REP.set}" aria-controls="rep-set" aria-label="전체 설정" title="전체 설정 — 로고">⚙</button>
+      <button type="button" class="ic" id="rep-x" aria-label="닫기 (Esc)" title="닫기 (Esc)">✕</button></div>
+    <div class="body${cur ? " dr-on" : ""}">
+      ${cur ? `<section class="drawer" aria-labelledby="rep-dn">${repDrawer(cur)}</section><aside class="pv" aria-label="견본">${repPreview(cur)}</aside>`
+        : `<section class="rep">${REP.set ? repSettings() : ""}<div class="grid">${shown.map(repCard).join("") || `<p class="empty">${escH(empty)}</p>`}</div></section>`}
+    </div>${repTaskbar()}</div>
     <div class="opbg" id="rep-op" hidden></div><div class="opbg" id="rep-sp" hidden></div><div class="opbg" id="rep-mt" hidden></div><div class="rctx" id="rep-ctx" hidden></div>${repBsHtml()}`;
+  if (keep && $("rep-of")) { $("rep-of").replaceWith(keep); if (act?.isConnected) { act.focus({ preventScroll: true }); if (sel) try { act.setSelectionRange(...sel); } catch {} } }
   if (REP.mt) repMtDraw();
   $("rep").querySelectorAll("[data-nw]").forEach(e => REP.seen.add(e.dataset.nw));
-  REP.drawn = det ? REP.sel : null;                          /* 오른쪽 창은 고른 보고서가 바뀔 때만 떠오른다(2초마다 다시 그려도 깜빡이지 않게) */
-  if (wide !== REP.wide) { const b = $("rep").querySelector(".box"); requestAnimationFrame(() => b.classList.toggle("wide", wide)); REP.wide = wide; }
   if (REP.bs) $("rep-bs").querySelector(".op").focus();
   else if (REP.op) repOpDraw();
   else if (REP.sp) repSpDraw();
-  else if (!$("rep").hidden && !$("rep").contains(document.activeElement)) $("rep").querySelector(".box").focus();   /* 다시 그려 초점이 빠졌으면 창 안으로 */
+  else if (!$("rep").hidden && !$("rep").contains(document.activeElement)) $("rep").querySelector(".jw").focus();   /* 다시 그려 초점이 빠졌으면 창 안으로 */
 }
 async function repSaveFile(res, fallback) {
   const blob = await res.blob(), name = repName(res.headers.get("Content-Disposition")) || fallback, a = document.createElement("a");
@@ -647,8 +668,7 @@ async function repRun(id, mode, over) {
       REP.share[id] = j.share;
       REP.msg = { ok: true, text: `${r.name} — 샘플 링크를 만들었다(오른쪽 창)` };
     } catch (e) { REP.msg = { ok: false, text: `샘플을 받지 못했다 — ${e.message}` }; }
-    REP.sel = id;                                                 /* 링크는 그 보고서를 고른 자세히 창에만 */
-    if (repView() !== "det") repSave({ view: "det" });
+    REP.dr = id;                                                  /* 링크는 그 보고서 서랍에 */
     return repDraw();
   }
   if (mode === "dl" && REP.w[id]?.state === "ready") {         /* 17시 대기로 만들어 둔 것 */
@@ -660,8 +680,10 @@ async function repRun(id, mode, over) {
     return repDraw();
   }
   if (REP.jobs[id]) return;                                    // 같은 보고서를 두 번은 걸지 않는다
-  delete REP.done[id]; REP.sel = id;
-  const p = repPref(), dl = mode === "dl", tg = mode === "tg" || (dl && !!p.tg && !!REP.d?.tg);
+  delete REP.done[id];
+  const dl = true, tg = false;                                  /* 텔레그램 보내기는 뺐다(재난기상 모양으로 바꿀 때 사용자 결정, 2026-12-02) — 받기만 */
+  /* 기준 일시를 고정했으면 기준 칸(tm)이 있는 보고서에 넘긴다 — 서랍에서 그 보고서 기준을 따로 적었으면 그것이 먼저 */
+  if (REP.pin && r.opts.some(o => o.key === "tm") && !repSend(r).tm && !over?.tm) over = { tm: repBase(), ...(over || {}) };
   let took = {};
   try { took = JSON.parse(localStorage.getItem("gn-rep-took") || "{}"); } catch {}
   // 예상 — 지난번 걸린 시간(처음은 60초). 차례를 기다리는 동안은 세지 않고, 서버가 그 작업을 시작하면(run) 잰다
@@ -670,22 +692,16 @@ async function repRun(id, mode, over) {
   try {
     const res = await fetch("/api/reports/run", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, opts: { ...repSend(r), ...(over || {}) }, items: r.compose ? repCmItems() : undefined, extra: r.compose ? repCm().ex : undefined, tg, dl }) });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `오류 ${res.status}`);
-    if (dl) {
-      const t = res.headers.get("X-Tg"), name = await repSaveFile(res, `${id}.hwp`);
-      REP.msg = { ok: t !== "fail", text: `받았다 — ${name}${t === "ok" ? " · 텔레그램에도 보냈다" : t === "fail" ? " · 텔레그램은 보내지 못했다" : ""}`, share: res.headers.get("X-Share") || "" };
-      if (REP.msg.share) REP.share[id] = REP.msg.share;
-      let b = [];
-      try { b = JSON.parse(decodeURIComponent(res.headers.get("X-Basis") || "[]")); } catch {}
-      repBasis(r.name, name, b);
-    } else {
-      const j = await res.json();
-      REP.msg = { ok: true, text: `텔레그램으로 보냈다 — ${j.name}`, share: j.share || "" };
-      if (j.share) REP.share[id] = j.share;
-      repBasis(r.name, j.name, j.basis);
-    }
+    const name = await repSaveFile(res, `${id}.hwp`);
+    REP.msg = { ok: true, text: `받았다 — ${name}`, share: res.headers.get("X-Share") || "" };
+    if (REP.msg.share) REP.share[id] = REP.msg.share;
+    let b = [];
+    try { b = JSON.parse(decodeURIComponent(res.headers.get("X-Basis") || "[]")); } catch {}
+    repBasis(r.name, name, b);
   } catch (e) { REP.msg = { ok: false, text: `만들지 못했다 — ${e.message}` }; }
   REP.done[id] = { ok: !!REP.msg?.ok, text: REP.msg?.text || "", basis: REP.bs?.list || [], t: Date.now() };
-  if (repView() === "det") REP.bs = null;
+  if (REP.bs) REP.bs0 = REP.bs;                                  /* 작업표시줄 [자료 기준] 으로 다시 본다 */
+  if (REP.dr === id) REP.bs = null;                              /* 그 보고서 서랍을 보고 있으면 서랍의 '쓴 자료'로 충분 — 팝업은 안 띄운다 */
   const J = REP.jobs[id];
   delete REP.jobs[id];
   if (REP.msg?.ok && J.run) { took[id] = (Date.now() - J.run) / 1000; try { localStorage.setItem("gn-rep-took", JSON.stringify(took)); } catch {} }
@@ -769,7 +785,7 @@ function repMark() {
   b.classList.toggle("w-ready", st === "ready"); b.classList.toggle("w-waiting", st === "waiting");
   const t = st === "ready" ? " — 17시 보고서 준비됨" : st === "waiting" ? " — 17시 발표 대기 중" : "";
   b.setAttribute("aria-label", `보고서${t}`);
-  b.title = `보고서${t || " — 한글 보고서 · 상황판단회의 · 움짤 · 종합 · 특보 · 기온표 받기 · 텔레그램 보내기"}`;
+  b.title = `보고서${t || " — 한글 보고서 · 상황판단회의 · 움짤 · 종합 · 특보 · 기온표 받기"}`;
 }
 setInterval(() => { if (Object.keys(REP.w).length && !document.hidden) repPoll(); }, 60e3);
 setTimeout(repPoll, 4000);
@@ -781,62 +797,69 @@ $("rep").addEventListener("click", ev => {
     if (t.closest("#rep-spgo")) return repSpGo();
     return;
   }
-  if (REP.op) {                                              /* 옵션창 — 바깥(옵션창 뒤판) 누름은 옵션창만 닫는다 */
+  if (REP.op) {                                              /* 작성 창(상황판단회의) — 바깥(뒤판) 누름은 작성 창만 닫는다 */
     if (t.id === "rep-op" || t.closest("#rep-opx")) return repOpClose();
     if (r?.compose) return repCmClick(t, r);
-    if (t.closest("#rep-o0")) { const all = { ...(repPref().opts || {}) }; delete all[r.id]; repSave({ opts: all }); repOpDraw(); $("rep-om").textContent = "기본값으로 돌렸다"; return; }
-    if (t.closest("#rep-os")) { if (repOpSave(r)) { repDraw(); $("rep-om").textContent = "저장했다"; } return; }
-    if (t.closest("#rep-og")) { if (repOpSave(r)) { const id = r.id; repOpClose(); repRun(id, "dl"); } return; }
-    if (t.closest("#rep-wgo")) { if (repOpSave(r)) repWait(r.id, true); return; }
-    if (t.closest("#rep-wx")) return repWait(r.id, false);
     return;
   }
-  if (t.id === "rep") return closeRep();                     /* 바깥(어두운 뒤판) 누름 */
+  if (t.id === "rep") return closeRep();                     /* 바깥(뒤판) 누름 */
   if (t.closest("#rep-x")) return closeRep();
-  if (t.closest("#rep-cog")) { REP.set = !REP.set; repDraw(); if (REP.set && !REP.logos) repLogoLoad(); return $("rep-cog").focus(); }
+  if (t.closest("#rep-cog")) { REP.set = !REP.set; REP.dr = null; repDraw(); if (REP.set && !REP.logos) repLogoLoad(); return $("rep-cog").focus(); }
+  if (t.closest("#rep-now")) { REP.pin = false; REP.base = ""; repDraw(); return $("rep-dt")?.focus(); }
   const lg = t.closest("[data-logo]");
   if (lg) {
     return fetch("/api/reports/logos/selected", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: lg.dataset.logo }) })
       .then(res => repLogoSend(res, j => `로고를 「${j.selected}」 로 골랐다 — 다음에 만드는 보고서부터`));
   }
-  const vw = t.closest("[data-vw]");
-  if (vw) { repSave({ view: vw.dataset.vw }); repDraw(); return $("rep").querySelector(`[data-vw="${vw.dataset.vw}"]`)?.focus(); }
-  const sel = t.closest("[data-sel]");
-  if (sel) { REP.sel = sel.dataset.sel; repDraw(); return $("rep").querySelector(`[data-sel="${CSS.escape(REP.sel)}"]`)?.focus(); }
-  const g = t.closest("[data-g]");
-  const shr = ev.target.closest("[data-shr]");
+  const shr = t.closest("[data-shr]");
   if (shr && REP.share[shr.dataset.rid]) {                     // 태풍 브리핑 공개 링크 — 복사 · 휴대폰 공유 창(카톡)
     const u = REP.share[shr.dataset.rid];
     if (shr.dataset.shr === "send" && navigator.share) { navigator.share({ title: "태풍 진로 브리핑", url: u }).catch(() => {}); return; }
     navigator.clipboard?.writeText(u).then(() => toast("링크를 복사했다 — 카톡에 붙여 넣으면 된다"), () => toast(u));
     return;
   }
-  if (t.closest("[data-gall]")) { REP.g = "*"; repDraw(); return $("rep").querySelector("[data-gall]")?.focus(); }
-  if (g) { REP.g = g.dataset.g; repDraw(); return $("rep").querySelector(`[data-g="${CSS.escape(REP.g)}"]`)?.focus(); }
-  const op = t.closest("[data-op]");
-  if (op) return repOpOpen(op.dataset.op);
+  if (t.closest("[data-gall]")) { REP.g = "*"; REP.dr = null; repDraw(); return $("rep").querySelector("[data-gall]")?.focus(); }
+  const g = t.closest("[data-g]");
+  if (g) { REP.g = g.dataset.g; REP.dr = null; repDraw(); return $("rep").querySelector(`[data-g="${CSS.escape(REP.g)}"]`)?.focus(); }
+  if (t.closest("#rep-bsv") && REP.bs0) { REP.bs = REP.bs0; return repDraw(); }
+  const tbj = t.closest("[data-tbj]");
+  if (tbj) return repDrOpen(tbj.dataset.tbj);
   const spb = t.closest("[data-sp]");
   if (spb) return repSpOpen(spb.dataset.sp);
-  const wx = t.closest("[data-wx]");
-  if (wx) return repWait(wx.dataset.wx, false);
-  const a = t.closest("[data-get], [data-tg]");
-  if (a && !a.disabled) {
-    const id = a.dataset.get || a.dataset.tg;
-    if (repById(id)?.compose && REP.w[id]?.state !== "ready") return repOpOpen(id);   /* 작성 창이 있는 보고서 — 고르고 만든다 */
-    repRun(id, a.dataset.get ? "dl" : "tg");
+  const cmo = t.closest("[data-cmo]");
+  if (cmo) return repOpOpen(cmo.dataset.cmo);
+  /* 서랍 — 만들기 · 옵션 저장 · 기본값 · 17시 대기 · 닫기 */
+  const cur = repById(REP.dr);
+  if (cur) {
+    if (t.closest("#rep-drx")) return repDrClose();
+    if (t.closest("#rep-o0")) { const all = { ...(repPref().opts || {}) }; delete all[cur.id]; repSave({ opts: all }); $("rep-of")?.removeAttribute("data-rid"); repDraw(); $("rep-om").textContent = "기본값으로 돌렸다"; return; }
+    if (t.closest("#rep-os")) { if (repOpSave(cur)) { repDraw(); $("rep-om").textContent = "저장했다"; } return; }
+    if (t.closest("#rep-wgo")) { if (!$("rep-of") || repOpSave(cur)) repWait(cur.id, true); return; }
+    if (t.closest("#rep-wx")) return repWait(cur.id, false);
+    const go = t.closest("#rep-go");
+    if (go && !go.disabled) return repGo(cur);
   }
+  /* 카드 — ▶ 는 저장해 둔 옵션으로 바로, 나머지 자리는 서랍 */
+  const mk = t.closest("[data-mk]");
+  if (mk) { if (!mk.disabled) repGo(repById(mk.dataset.mk), true); return; }
+  const card = t.closest(".card[data-id]");
+  if (card) return repDrOpen(card.dataset.id);
 });
-$("rep").addEventListener("contextmenu", ev => {
-  const tile = ev.target.closest(".rt[data-id]");
-  if (!tile || REP.op || REP.sp) return;
-  ev.preventDefault();
-  repOpOpen(tile.dataset.id);
-});
+/* 만들기 — 서랍 옵션은 저장하고 만든다(재난기상 [만들기]처럼). 17시 대기로 만들어 둔 것이 있으면 그것을 받는다. 작성 창 보고서는 작성 창부터 */
+function repGo(r, quick) {
+  if (!r) return;
+  if (r.compose && REP.w[r.id]?.state !== "ready") return repOpOpen(r.id);
+  if (!quick && $("rep-of")?.dataset.rid === r.id && !repOpSave(r)) return;
+  repRun(r.id, "dl");
+}
 $("rep").addEventListener("input", ev => { const r = repById(REP.op); if (r?.compose) repCmInput(ev.target, r); });
 $("rep").addEventListener("change", ev => {
   const r = repById(REP.op);
   if (r?.compose) return repCmChange(ev.target, r);
-  if (ev.target.id === "rep-tg") repSave({ tg: ev.target.checked });
+  if (ev.target.id === "rep-dt") {                            /* 기준 일시를 손으로 고치면 고정 — [지금]으로 풀린다 */
+    const v = ev.target.value.replace(/\D/g, "").slice(0, 12);
+    REP.pin = v.length === 12; REP.base = REP.pin ? v : ""; if ($("rep-now")) $("rep-now").disabled = !REP.pin; return;
+  }
   if (ev.target.id === "rep-logo") {                          /* 로고 올리기 — 종류 · 크기는 여기서 먼저(서버도 다시 본다) */
     const f = ev.target.files[0];
     if (!f) return;
@@ -852,16 +875,20 @@ document.addEventListener("keydown", ev => {
   ev.stopPropagation();
   if (ev.key === "Escape") {
     ev.preventDefault();
+    if (REP.ctx) return repCtxClose();
+    if (REP.mt) { REP.mt = null; return repMtDraw(); }
     const r = repById(REP.op);
     if (!REP.bs && r?.compose && repCmPn()) return repCmPanel(r, false);
-    return REP.bs ? repBsClose() : REP.sp ? repSpClose() : REP.op ? repOpClose() : closeRep();
+    return REP.bs ? repBsClose() : REP.sp ? repSpClose() : REP.op ? repOpClose() : REP.dr ? repDrClose() : closeRep();
   }
-  if (!REP.op && !REP.sp && (ev.key === "ContextMenu" || (ev.shiftKey && ev.key === "F10"))) {
-    const tile = document.activeElement?.closest?.(".rt[data-id]");
-    if (tile) { ev.preventDefault(); return repOpOpen(tile.dataset.id); }
+  const card = document.activeElement?.closest?.(".card[data-id]");
+  if (!REP.op && !REP.sp && !REP.mt && card && document.activeElement === card && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); return repDrOpen(card.dataset.id); }
+  if (!REP.op && !REP.sp && REP.dr && ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); const b = $("rep-go"); if (b && !b.disabled) repGo(repById(REP.dr)); return; }
+  if (!REP.op && !REP.sp && (ev.key === "ContextMenu" || (ev.shiftKey && ev.key === "F10")) && card) {
+    ev.preventDefault(); const b = card.getBoundingClientRect(); return repCtxReport(card.dataset.id, b.left + 20, b.top + 40);
   }
   if (ev.key !== "Tab") return;
-  const box = REP.bs ? $("rep-bs").querySelector(".op") : REP.sp ? $("rep-sp").querySelector(".op") : REP.op ? $("rep-op").querySelector(".op") : $("rep").querySelector(".box");
+  const box = REP.bs ? $("rep-bs").querySelector(".op") : REP.sp ? $("rep-sp").querySelector(".op") : REP.op ? $("rep-op").querySelector(".op") : REP.mt ? $("rep-mt").querySelector(".op") : $("rep").querySelector(".jw");
   const fs = [...box.querySelectorAll("a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex='0']")].filter(x => x.offsetParent !== null);
   if (!fs.length) return;
   const i = fs.indexOf(document.activeElement);
@@ -976,7 +1003,7 @@ async function repMtSave() {
     const res = await fetch(`/api/reports/meta/${encodeURIComponent(M.id)}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `오류 ${res.status}`);
     REP.d = await getJson("/api/reports");
-    REP.mt = null; REP.sel = M.id; toast("참고자료 · 메모를 저장했다"); repDraw();
+    REP.mt = null; toast("참고자료 · 메모를 저장했다"); repDraw();
   } catch (e) { $("rep-mtmsg").textContent = `저장하지 못했다 — ${e.message}`; $("rep-mtmsg").className = "msg bad"; }
 }
 
