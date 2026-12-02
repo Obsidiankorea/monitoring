@@ -360,7 +360,49 @@ async function sjTab(name) {
   try { SJ_PG[name] ||= await getJson(`/api/wiki/page?name=${encodeURIComponent(name)}`); }
   catch (e) { bd.innerHTML = `<p class="mute">못 읽었다 — ${escH(e.message)}</p>`; return; }
   if (SJ.tab !== name) return;
-  bd.innerHTML = `<div class="src">${escH(SJ_PG[name].src || "")}${SJ_PG[name].date ? ` · 기준일 ${escH(SJ_PG[name].date)}` : ""}</div>${sjMd(SJ_PG[name].text)}`;
+  bd.innerHTML = `<div class="src">${escH(SJ_PG[name].src || "")}${SJ_PG[name].date ? ` · 기준일 ${escH(SJ_PG[name].date)}` : ""}`
+    + `${window.GN_SNAP ? "" : ` <button class="g wed-go" title="이 위키 글 고치기 — 관리자는 바로 반영, 다른 계정은 관리자 검토 뒤">고치기</button>`}</div>${sjMd(SJ_PG[name].text)}`;
+  bd.querySelector(".wed-go")?.addEventListener("click", () => sjWikiEdit(name, bd));
+}
+/* 위키 [고치기] — 글 통째(머리말 포함)를 고쳐 요청으로 보낸다(app/wikiedit.py). 관리자는 1분 안에 깃에 반영, 다른 계정은 검토 뒤 */
+async function sjWikiEdit(name, bd) {
+  let s, me;
+  try { [s, me] = await Promise.all([getJson(`/api/wiki/src?name=${encodeURIComponent(name)}`), getJson("/api/auth/me").catch(() => ({}))]); }
+  catch (e) { return toast(`글을 못 읽었다 — ${e.message}`); }
+  const adm = me.user?.role === "admin";
+  bd.innerHTML = `<div class="wed"><div class="src">${escH(s.path)} — ${adm ? "관리자: 저장하면 1분 안에 위키에 반영된다(깃 커밋)" : "저장하면 고치기 요청 — 관리자가 검토한 뒤 반영된다"}</div>
+    <textarea aria-label="위키 글 고치기" spellcheck="false"></textarea>
+    <div class="wed-b"><button class="g" data-w="save">${adm ? "저장 · 반영" : "요청 보내기"}</button><button class="g" data-w="x">취소</button><span role="status"></span></div></div>`;
+  const ta = bd.querySelector("textarea"), st = bd.querySelector("[role=status]"), back = () => { delete SJ_PG[name]; if (SJ.tab === name) sjTab(name); };
+  ta.value = s.text;
+  ta.focus();
+  bd.querySelector("[data-w=x]").addEventListener("click", back);
+  bd.querySelector("[data-w=save]").addEventListener("click", async ev => {
+    const btn = ev.currentTarget;
+    btn.disabled = true; st.textContent = "보내는 중…";
+    try {
+      const r = await fetch("/api/wiki/note", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, base: s.sha, text: ta.value }) });
+      const j = await r.json().catch(() => ({}));
+      if (r.status === 409) {                          // 그 사이 다른 곳에서 고쳤다 — 지금 글을 보여 주고 다시 고치게
+        s = j.cur; st.textContent = "그 사이 다른 곳에서 고쳤다 — 내 고침은 아래 칸에 남겨 뒀다. 지금 글과 맞춰 다시 저장";
+        if (!bd.querySelector(".wed-cur")) ta.insertAdjacentHTML("beforebegin", `<details class="wed-cur" open><summary>지금 위키 글</summary><pre></pre></details>`);
+        bd.querySelector(".wed-cur pre").textContent = s.text;
+        btn.disabled = false; return;
+      }
+      if (!r.ok) throw new Error(j.detail || r.status);
+      if (j.same) { toast("바뀐 것이 없다"); return back(); }
+      if (!j.auto) { toast("고치기 요청을 보냈다 — 관리자가 검토한 뒤 반영된다"); return back(); }
+      st.textContent = "보냈다 — 위키에 반영되기를 기다리는 중(1분 안)…";
+      const want = ta.value.replace(/\r\n/g, "\n");
+      for (let i = 0; i < 30; i++) {                   // claude-dev 의 wiki-queue auto 가 원본에 쓰고 커밋한다(1분마다)
+        await new Promise(f => setTimeout(f, 6000));
+        const c = await getJson(`/api/wiki/src?name=${encodeURIComponent(name)}`).catch(() => null);
+        if (c && c.text === want) { toast("위키에 반영했다 — 깃 커밋 · GitHub 까지"); return back(); }
+      }
+      st.textContent = "3분이 지나도 반영되지 않았다 — 요청은 남아 있다. claude-dev 의 wiki-queue 를 확인";
+      btn.disabled = false;
+    } catch (e) { st.textContent = `보내지 못했다 — ${e.message}`; btn.disabled = false; }
+  });
 }
 function sjRender() {
   const d = SJ.d;

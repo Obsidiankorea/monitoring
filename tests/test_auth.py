@@ -341,3 +341,49 @@ def test_posts_board(app_):
     assert s.get("/api/posts/popup").json()["rows"] == []
     a.put(f"/api/posts/{pid}", json={"gone": True})
     assert s.get("/api/posts").json()["request"] == []
+
+
+def test_temp_password_must_be_changed_first(app_):
+    main, auth = app_
+    a = auth.add("admin", "temp-pass-1", "admin")
+    auth.update(a["id"], pw="temp-pass-1", temp=True)
+    c = TestClient(main.app)
+    r = _login(c, "admin", "temp-pass-1")
+    assert r.status_code == 200 and r.json()["user"]["must_change"] is True
+    assert c.get("/api/alerts").status_code == 403                       # 바꾸기 전에는 자료를 주지 않는다
+    assert c.get("/api/auth/me").json()["user"]["must_change"] is True    # 로그인 화면이 바꾸기 칸을 띄운다
+    assert c.post("/api/auth/password", json={"old": "wrong-pass", "new": "new-pass-12"}).status_code == 400
+    assert c.post("/api/auth/password", json={"old": "temp-pass-1", "new": "temp-pass-1"}).status_code == 400
+    r = c.post("/api/auth/password", json={"old": "temp-pass-1", "new": "new-pass-12"})
+    assert r.status_code == 200 and r.json()["user"]["must_change"] is False
+    assert c.get("/api/alerts").status_code != 403
+    b = auth.add("user1", "password-1", "do")                            # 관리자가 남의 비밀번호를 넣으면 임시
+    assert c.put(f"/api/auth/users/{b['id']}", json={"password": "reset-pass-1"}).json()["must_change"] is True
+
+
+def test_wiki_edit_admin_auto_others_review(app_, tmp_path, monkeypatch):
+    import json
+    from app import ai, aireport, config
+    main, auth = app_
+    w = tmp_path / "wiki"
+    (w / "대응").mkdir(parents=True)
+    (w / "대응" / "통제 기준.md").write_bytes("---\nsummary: x\n---\n본문\r\n".encode())
+    monkeypatch.setattr(ai, "wiki", lambda: w)
+    monkeypatch.setattr(config, "STATE", tmp_path / "state")
+    aireport._index.cache_clear()
+    auth.add("boss", "password-1", "admin", "관리자")
+    auth.add("do1", "password-2", "do", "도 담당")
+    c = TestClient(main.app)
+    _login(c, "do1", "password-2")
+    s = c.get("/api/wiki/src", params={"name": "통제 기준"}).json()
+    assert s["path"] == "대응/통제 기준.md" and s["text"].endswith("본문\n")
+    assert c.get("/api/wiki/src", params={"name": "../x"}).status_code == 404
+    r = c.post("/api/wiki/note", json={"name": "통제 기준", "base": s["sha"], "text": s["text"] + "더\n"}).json()
+    assert r["queued"] and r["auto"] is False                             # 도 사용자 — 검토 대기
+    assert c.post("/api/wiki/note", json={"name": "통제 기준", "base": "old", "text": "다른 글\n"}).status_code == 409
+    c.post("/api/auth/logout")
+    _login(c, "boss", "password-1")
+    assert c.post("/api/wiki/note", json={"name": "통제 기준", "base": s["sha"], "text": s["text"] + "관리\n"}).json()["auto"] is True
+    reqs = [json.loads(p.read_text("utf-8")) for p in sorted((tmp_path / "state" / "wiki_requests").glob("*.json"))]
+    assert [q["auto"] for q in reqs] == [False, True] and reqs[1]["who"] == "관리자" and reqs[1]["path"] == "대응/통제 기준.md"
+    assert (w / "대응" / "통제 기준.md").read_bytes().endswith(b"\r\n") and b"\xea\xb4\x80" not in (w / "대응" / "통제 기준.md").read_bytes()   # 원본은 그대로

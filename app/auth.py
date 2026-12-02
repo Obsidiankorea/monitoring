@@ -64,6 +64,7 @@ def _pw_ok(pw: str) -> str | None:
 def _row(r) -> dict:
     return {"id": r["id"], "login": r["login"], "name": r["name"], "role": r["role"], "role_name": ROLES[r["role"]],
             "sigun": r["sigun"], "active": bool(r["active"]), "pending": bool(r["pending"]) if "pending" in r.keys() else False,
+            "must_change": bool(r["must_change"]) if "must_change" in r.keys() else False,
             "created": r["created"], "last_login": r["last_login"]}
 
 
@@ -134,7 +135,8 @@ def first_admin(login: str, pw: str, name: str = "") -> dict:
 
 
 def update(uid: int, *, role: str | None = None, sigun: str | None = None, name: str | None = None,
-           active: bool | None = None, pw: str | None = None) -> dict:
+           active: bool | None = None, pw: str | None = None, temp: bool = False) -> dict:
+    """temp=True 면 넣은 비밀번호가 임시 — 그 사람이 다음 로그인에서 바꿔야 다른 화면을 쓴다."""
     with db.tx() as con:
         r = con.execute("SELECT * FROM app_user WHERE id=?", (uid,)).fetchone()
         if not r:
@@ -154,9 +156,23 @@ def update(uid: int, *, role: str | None = None, sigun: str | None = None, name:
         con.execute("UPDATE app_user SET role=?, sigun=?, name=?, active=? WHERE id=?",
                     (nr, ns, (name if name is not None else r["name"]).strip()[:40], na, uid))
         if pw is not None:
-            con.execute("UPDATE app_user SET pw=? WHERE id=?", (hash_pw(pw), uid))
+            con.execute("UPDATE app_user SET pw=?, must_change=? WHERE id=?", (hash_pw(pw), int(temp), uid))
         if pw is not None or not na or nr != r["role"] or ns != r["sigun"]:
             con.execute("DELETE FROM app_session WHERE user_id=?", (uid,))    # 권한 · 비밀번호가 바뀌면 다시 로그인
+    _forget()
+    return next(u for u in users() if u["id"] == uid)
+
+
+def change_pw(uid: int, old: str, new: str) -> dict:
+    """본인 비밀번호 바꾸기 — 지금 비밀번호를 알아야 한다. 임시 비밀번호 표시(must_change)도 지운다. 접속은 그대로."""
+    with db.tx() as con:
+        r = con.execute("SELECT * FROM app_user WHERE id=? AND active=1", (uid,)).fetchone()
+        if not r or not check_pw(old or "", r["pw"]):
+            raise ValueError("지금 비밀번호가 맞지 않다")
+        why = _pw_ok(new) or ("지금과 다른 비밀번호로" if new == old else None)
+        if why:
+            raise ValueError(why)
+        con.execute("UPDATE app_user SET pw=?, must_change=0 WHERE id=?", (hash_pw(new), uid))
     _forget()
     return next(u for u in users() if u["id"] == uid)
 
@@ -262,10 +278,10 @@ OPEN = ("/login.html", "/css/pages.css", "/api/auth/login", "/api/auth/me", "/ap
 ADMIN_ONLY = ("/api/settings", "/api/keys", "/api/update", "/api/server-update", "/api/origin", "/api/storage",
               "/api/snaps", "/api/ai/wiki", "/api/ai/task", "/api/ai/llm", "/api/districts/geo", "/api/auth/users", "/admin.html")
 # 관리자가 아닌 사람의 쓰기(POST · PUT · DELETE)는 여기 있는 것만 — 새 쓰기 라우트는 기본으로 관리자 전용(허용 목록)
-WRITE_OK = {
-    "sigun": ("POST /api/auth/logout", "PUT /api/prefs", "POST /api/reply/ask", "POST /api/refresh/",   # 현장 요청 · 판단 기록은 자기 시군만(main 이 거른다)
+WRITE_OK = {                      # POST /api/wiki/note = 위키 고치기 요청(관리자가 아니면 검토 뒤 반영)
+    "sigun": ("POST /api/auth/logout", "POST /api/auth/password", "POST /api/wiki/note", "PUT /api/prefs", "POST /api/reply/ask", "POST /api/refresh/",   # 현장 요청 · 판단 기록은 자기 시군만(main 이 거른다)
               "POST /api/ai/ask", "POST /api/ai/decisions", "POST /api/posts"),     # 요청 글 쓰기(공지는 main 이 관리자만)
-    "do": ("POST /api/auth/logout", "PUT /api/prefs", "POST /api/reply/ask", "POST /api/ai/ask",
+    "do": ("POST /api/auth/logout", "POST /api/auth/password", "POST /api/wiki/note", "PUT /api/prefs", "POST /api/reply/ask", "POST /api/ai/ask",
            "POST /api/ai/decisions", "PUT /api/ai/sigunstage",                  # 판단 기록 남기기 · 도 비상단계 표시(지우기는 관리자)
            "POST /api/reports/run", "POST /api/reports/wait", "DELETE /api/reports/wait", "POST /api/refresh/", "POST /api/posts"),
 }
@@ -318,6 +334,8 @@ def decide(path: str, method: str, host: str, cookie: str | None, key: str | Non
     u = who(cookie)
     if not u:
         return 401, None
+    if u.get("must_change") and path.startswith("/api/") and path not in ("/api/auth/password", "/api/auth/logout"):
+        return 403, u                                # 임시 비밀번호 — 바꾸기 전에는 화면 자료를 주지 않는다(로그인 화면이 바꾸게 한다)
     if path.startswith(ADMIN_ONLY) and u["role"] != "admin":
         # 설정 읽기(GET)는 화면이 늘 부른다 — 바꾸기(쓰기)만 관리자. 계정 · 키 · 관리 화면은 읽기도 관리자
         if method != "GET" or path.startswith(("/api/keys", "/api/auth/users", "/admin.html")):
@@ -339,6 +357,7 @@ def _cli(argv: list[str]) -> int:
     a.add_argument("--name", default="")
     p = sub.add_parser("passwd", help="비밀번호 바꾸기")
     p.add_argument("login")
+    p.add_argument("--temp", action="store_true", help="임시 비밀번호 — 다음 로그인에서 바꾸게 한다")
     sub.add_parser("list", help="계정 목록")
     o = ap.parse_args(argv)
     db.init()
@@ -359,7 +378,7 @@ def _cli(argv: list[str]) -> int:
             if uid is None:
                 print("없는 아이디")
                 return 1
-            u = update(uid, pw=pw)
+            u = update(uid, pw=pw, temp=o.temp)
     except ValueError as e:
         print(e)
         return 1

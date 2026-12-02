@@ -716,6 +716,35 @@ async def api_wiki_page(name: str):
     return {**aireport.page(name), "text": body.strip()}
 
 
+@app.get("/api/wiki/src")
+async def api_wiki_src(name: str):
+    """[고치기] — 위키 글 통째(머리말 포함)와 지문. 이름은 위키 목록에 있는 것만."""
+    from . import wikiedit
+    try:
+        return JSONResponse(await asyncio.to_thread(wikiedit.src, name), headers={"Cache-Control": "no-store"})
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from e
+
+
+@app.post("/api/wiki/note")
+async def api_wiki_note(body: dict, request: Request):
+    """[고치기] 저장 — 요청 파일로 쌓는다(app/wikiedit.py). 관리자는 바로 반영(1분 안), 다른 계정은 관리자 검토 뒤."""
+    from . import wikiedit
+    if config.DEMO:
+        raise HTTPException(403, "시연 화면에서는 위키를 고치지 않는다")
+    u = _me(request) or {}
+    who = str(u.get("name") or u.get("login") or "?")
+    try:
+        return await asyncio.to_thread(wikiedit.note, str(body.get("name") or ""), str(body.get("base") or ""),
+                                       str(body.get("text") or ""), who, u.get("role") == "admin")
+    except wikiedit.Conflict as e:
+        return JSONResponse({"detail": str(e), "cur": e.cur}, status_code=409)
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
 @app.get("/api/districts")
 async def api_districts(sigun: str):
     """상황판단 모드 — 시군 우려지역 지구 이름 · 리 · 지번 · 유형(위키 공개 자료, 잠금 없이). 담당자는 /api/contacts."""
@@ -2246,7 +2275,20 @@ async def api_me(request: Request):
     if config.DEMO:                                       # 시연은 늘 도 사용자로 바로 열린다(로그인 · 처음 설정 없음)
         return {"open": False, "user": _auth.DEMO, "roles": _auth.ROLES, "siguns": _auth.SIGUNS, "signup": False}
     op = not await asyncio.to_thread(_auth.any_user)
-    return {"open": op, "user": u[1] if u[0] == 0 else None, "roles": _auth.ROLES, "siguns": _auth.SIGUNS, "signup": not op}
+    ok = u[0] == 0 or (u[0] == 403 and (u[1] or {}).get("must_change"))   # 임시 비밀번호인 사람도 누구인지는 알려 준다(바꾸기 화면)
+    return {"open": op, "user": u[1] if ok else None, "roles": _auth.ROLES, "siguns": _auth.SIGUNS, "signup": not op}
+
+
+@app.post("/api/auth/password")
+async def api_password(body: dict, request: Request):
+    """본인 비밀번호 바꾸기 — 지금 비밀번호 + 새 비밀번호. 임시 비밀번호(must_change)도 이것으로 푼다."""
+    u = _me(request)
+    if not u or "id" not in u:
+        raise HTTPException(400, "로그인한 계정만 바꿀 수 있다")
+    try:
+        return {"user": await asyncio.to_thread(_auth.change_pw, u["id"], str(body.get("old") or ""), str(body.get("new") or ""))}
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
 
 
 @app.post("/api/auth/signup")
@@ -2309,10 +2351,11 @@ async def api_user_reject(uid: int):
 
 
 @app.put("/api/auth/users/{uid}")
-async def api_user_put(uid: int, body: dict):
+async def api_user_put(uid: int, body: dict, request: Request):
     kw = {k: body[k] for k in ("role", "sigun", "name", "active") if k in body}
     if body.get("password"):
         kw["pw"] = str(body["password"])
+        kw["temp"] = (_me(request) or {}).get("id") != uid      # 관리자가 남의 비밀번호를 넣으면 임시 — 그 사람이 다음 로그인에 바꾼다
     try:
         return await asyncio.to_thread(lambda: _auth.update(uid, **kw))
     except LookupError as e:

@@ -6,6 +6,7 @@
   try { me = await getJson("/api/auth/me"); } catch { return; }
   const u = me?.user;
   if (u?.local) return;
+  if (u?.must_change) return location.replace("/login.html?next=" + encodeURIComponent(location.pathname + location.search));   // 임시 비밀번호 — 먼저 바꾼다
   if (u?.demo) {                                         // 시연(8001) — 로그인 없이 도 사용자로. 로그아웃 · 파견 현황 없음
     const d = document.createElement("div");
     d.id = "who";

@@ -1713,6 +1713,11 @@ body.sj-on > header, body.sj-on #stage, body.sj-on #tl, body.sj-on #rail { displ
 #sj .mtab button.on[data-tip]:hover::after { display: none; }            /* 이름이 이미 보인다 */
 #sj .mbd { flex: 1; overflow-y: auto; padding: 10px 14px 14px; font-size: 13px; line-height: 1.6; color: var(--ink-2); }
 #sj .mbd .src { font-size: 11px; color: var(--ink-3); margin-bottom: 6px; }
+#sj .mbd .src .wed-go { float: right; }
+#sj .wed { display: flex; flex-direction: column; gap: 6px; height: 100%; }
+#sj .wed textarea { flex: 1; min-height: 320px; width: 100%; box-sizing: border-box; font: 12.5px/1.55 var(--mono); color: var(--ink); background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 8px; resize: vertical; }
+#sj .wed-b { display: flex; gap: 6px; align-items: center; } #sj .wed-b span { font-size: 11.5px; color: var(--ink-3); }
+#sj .wed-cur pre { max-height: 200px; overflow: auto; white-space: pre-wrap; font-size: 11.5px; }
 #sj .mbd h3 { font-size: 16px; color: var(--ink); margin: 4px 0 8px; }
 #sj .mbd h4 { font-size: 14px; color: var(--ink); margin: 14px 0 6px; padding-bottom: 3px; border-bottom: 1px solid var(--line-soft); }
 #sj .mbd h5, #sj .mbd h6 { font-size: 13px; color: var(--ink); margin: 10px 0 4px; }

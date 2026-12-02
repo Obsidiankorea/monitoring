@@ -44,6 +44,14 @@
   <button type="button" id="su-open" class="sub" hidden aria-expanded="false" aria-controls="su">계정 신청</button>
   <p class="demo"><a id="demo" href="/">시연 화면 보기(가짜 자료 · 로그인 없음)</a></p>
 </form>
+<form id="cp" class="su" novalidate hidden>
+  <p><b>비밀번호 바꾸기</b> — 임시 비밀번호로 들어왔습니다. 새 비밀번호를 정해야 계속 쓸 수 있습니다.</p>
+  <label id="cp-old-l">지금(임시) 비밀번호 <input id="cp-old" type="password" autocomplete="current-password"></label>
+  <label>새 비밀번호(8자 이상) <input id="cp-new" type="password" autocomplete="new-password" required></label>
+  <label>새 비밀번호 한 번 더 <input id="cp-new2" type="password" autocomplete="new-password" required></label>
+  <div id="cp-msg" role="alert"></div>
+  <button type="submit" id="cp-go">바꾸고 시작</button>
+</form>
 <form id="su" class="su" novalidate hidden>
   <div><h1>계정 신청</h1><p>관리자가 승인하면 이 아이디 · 비밀번호로 로그인합니다.</p></div>
   <label>아이디 <input id="su-login" maxlength="40" autocomplete="username" required></label>
@@ -61,7 +69,28 @@
   { const h = location.hostname, tun = !location.port && /[a-z]/i.test(h) && h.includes(".");   // https 터널(gisang.day)이면 demo.gisang.day
     $("demo").href = tun ? `${location.protocol}//${h.replace(/^(demo\.)?/, "demo.")}/map.html` : `${location.protocol}//${h}:8001/map.html`; }
   let SETUP = false;                                   // 계정이 하나도 없는 서버 — 첫 관리자를 만든다
+  const cpShow = old => {                                // 임시 비밀번호 — 바꾸기 전에는 다른 화면이 열리지 않는다(서버가 막는다)
+    $("f").hidden = true; $("cp").hidden = false;
+    $("cp-old").value = old || ""; $("cp-old-l").hidden = !!old;
+    (old ? $("cp-new") : $("cp-old")).focus();
+  };
+  $("cp").addEventListener("submit", async ev => {
+    ev.preventDefault();
+    const m = $("cp-msg"), old = $("cp-old").value, nw = $("cp-new").value;
+    if (!old) { m.textContent = "지금 비밀번호를 넣어 주세요"; return $("cp-old").focus(); }
+    if (nw.length < 8) { m.textContent = "새 비밀번호는 8자 이상"; return $("cp-new").focus(); }
+    if (nw !== $("cp-new2").value) { m.textContent = "두 번 넣은 새 비밀번호가 다릅니다"; return $("cp-new2").focus(); }
+    $("cp-go").disabled = true;
+    try {
+      const r = await fetch("/api/auth/password", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ old, new: nw }) });
+      if (r.ok) return location.replace(next);
+      m.textContent = (await r.json().catch(() => ({}))).detail || "바꾸지 못했습니다";
+      if (/지금 비밀번호/.test(m.textContent)) { $("cp-old-l").hidden = false; $("cp-old").select(); }
+    } catch { m.textContent = "서버에 연결하지 못했습니다"; }
+    $("cp-go").disabled = false;
+  });
   fetch("/api/auth/me").then(r => r.json()).then(j => {
+    if (j.user?.must_change) return cpShow("");
     if (j.signup) {                                       // 계정 신청 — 관리자가 승인
       $("su-org").insertAdjacentHTML("beforeend", (j.siguns || []).map(s => `<option value="${s}">${s}</option>`).join(""));
       $("su-open").hidden = false;
@@ -91,7 +120,10 @@
     $("go").disabled = true; $("msg").textContent = "";
     try {
       const r = await fetch("/api/auth/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ login, password }) });
-      if (r.ok) return location.replace(next);
+      if (r.ok) {
+        const j = await r.json().catch(() => ({}));
+        return j.user?.must_change ? cpShow(password) : location.replace(next);
+      }
       const j = await r.json().catch(() => ({}));
       $("msg").textContent = j.detail || "로그인하지 못했습니다";
       $("pw").select();
