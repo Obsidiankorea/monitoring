@@ -475,6 +475,174 @@ def risk_history(fr: str, to: str) -> list[dict]:
     return [{"anal": r["anal"], "gn": json.loads(r["gn"]), "sigun": json.loads(r["sigun"])} for r in rows]
 
 
+# ── KLES 권역 · 기준값 감시 (한 달에 한 번) ──────────────────────────────────
+# 산림청은 2025 경남 대형산불 지역에 임시 권역(2-5 · 4-3 · 4-4)을 '한시적으로' 두었다(시스템소개 › 산사태 예측정보,
+# 2026-12-02). 기준이 낮다 — 2-5 주의보 28 · 경보 35, 4-4 41 · 52(토양함수지수 mm). 권역은 시군이 아니라 탱크(격자)마다라
+# 시군(구)마다 탱크 목록(KLES모델조회 = /dgt/forecast/selectTankList.do)을 받아 권역별 기준값 · 탱크 수를 세고,
+# 지난번과 달라지면(임시 권역이 없어지거나 · 생기거나 · 기준이 바뀌면) 기록하고 알린다. 위키: 「산사태 예측정보와 토양함수지수」.
+SIGUN_CODES = {
+    "거제시": "48310", "거창군": "48880", "고성군": "48820", "김해시": "48250", "남해군": "48840", "밀양시": "48270",
+    "사천시": "48240", "산청군": "48860", "양산시": "48330", "의령군": "48720", "진주시": "48170", "창녕군": "48740",
+    "창원시 마산합포구": "48125", "창원시 마산회원구": "48127", "창원시 성산구": "48123", "창원시 의창구": "48121",
+    "창원시 진해구": "48129", "통영시": "48220", "하동군": "48850", "함안군": "48730", "함양군": "48870", "합천군": "48890",
+}
+TEMP_ZONES = ("2-5", "4-3", "4-4")        # 2025 산불지역 임시 권역
+ZONE_EVERY_D = 30
+ZONE_KEEP_LOG = 50
+INTRO_PATH = "/systemInfo/prediction.do"
+
+
+def zone_file():
+    return config.STATE / "sansatai_zones.json"
+
+
+def _num(v) -> float | None:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return int(f) if f == int(f) else round(f, 2)
+
+
+def parse_tanks(rows: list[dict]) -> dict:
+    """탱크 행 → {권역: {watch, warn, n}}. 한 권역 안에 기준이 여럿이면 목록으로 둔다(바뀐 것을 놓치지 않게)."""
+    out: dict[str, dict] = {}
+    for r in rows:
+        z = str(r.get("modelDstrcId") or "").strip()
+        if not z:
+            continue
+        d = out.setdefault(z, {"watch": set(), "warn": set(), "n": 0})
+        d["n"] += 1
+        for k, src in (("watch", "watchPndg"), ("warn", "wrnngPndg")):
+            v = _num(r.get(src))
+            if v is not None:
+                d[k].add(v)
+    for d in out.values():
+        for k in ("watch", "warn"):
+            s = sorted(d[k])
+            d[k] = s[0] if len(s) == 1 else s or None
+    return out
+
+
+def summarize_zones(by_sigun: dict[str, dict]) -> dict:
+    """시군별 parse_tanks 결과 → 경남 전체 권역 표 + 시군별 권역 탱크 수 + 임시 권역이 걸린 시군."""
+    zones: dict[str, dict] = {}
+    for sg, zs in by_sigun.items():
+        for z, d in zs.items():
+            t = zones.setdefault(z, {"watch": d["watch"], "warn": d["warn"], "n": 0, "sigun": []})
+            t["n"] += d["n"]
+            t["sigun"].append(sg)
+            for k in ("watch", "warn"):
+                if t[k] != d[k]:                                     # 시군마다 다르면 둘 다 남긴다
+                    a = t[k] if isinstance(t[k], list) else [t[k]]
+                    b = d[k] if isinstance(d[k], list) else [d[k]]
+                    t[k] = sorted({x for x in a + b if x is not None})
+    return {"zones": dict(sorted(zones.items())),
+            "sigun": {sg: {z: d["n"] for z, d in sorted(zs.items())} for sg, zs in by_sigun.items()},
+            "temp": {z: zones[z]["sigun"] for z in TEMP_ZONES if z in zones}}
+
+
+def intro_note(html: str) -> str | None:
+    """시스템소개 쪽에서 '한시적' 이 든 문장(임시 권역 안내)을 뽑는다. 태그는 지운다."""
+    txt = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html or ""))
+    m = re.search(r"[^.。※]*한시적[^.。※]*", txt)
+    return m.group(0).strip() if m else None
+
+
+def diff_zones(old: dict | None, new: dict) -> list[str]:
+    """지난 확인과 달라진 것을 사람이 읽을 문장으로. 처음이면 빈 목록."""
+    if not old:
+        return []
+    out = []
+    oz, nz = old.get("zones") or {}, new.get("zones") or {}
+    for z in sorted(set(oz) | set(nz)):
+        a, b = oz.get(z), nz.get(z)
+        tmp = " (산불 임시 권역)" if z in TEMP_ZONES else ""
+        if a and not b:
+            out.append(f"권역 {z}{tmp} 이 없어졌다 — 전에는 {', '.join(a.get('sigun') or [])}")
+        elif b and not a:
+            out.append(f"권역 {z}{tmp} 이 새로 생겼다 — {', '.join(b.get('sigun') or [])}, 주의보 {b['watch']} · 경보 {b['warn']}")
+        elif a and b:
+            if (a.get("watch"), a.get("warn")) != (b.get("watch"), b.get("warn")):
+                out.append(f"권역 {z}{tmp} 기준이 바뀌었다 — 주의보 {a.get('watch')}→{b.get('watch')} · 경보 {a.get('warn')}→{b.get('warn')}")
+            if sorted(a.get("sigun") or []) != sorted(b.get("sigun") or []):
+                out.append(f"권역 {z}{tmp} 이 걸린 시군이 바뀌었다 — {', '.join(a.get('sigun') or [])} → {', '.join(b.get('sigun') or [])}")
+    if (old.get("intro") or None) != (new.get("intro") or None):
+        out.append(f"시스템소개의 '한시적' 문구가 바뀌었다 — {new.get('intro') or '(없어짐)'}")
+    return out
+
+
+def load_zones() -> dict | None:
+    try:
+        return json.loads(zone_file().read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _save_zones(d: dict) -> None:
+    p = zone_file()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def zones_due(saved: dict | None, now: datetime) -> bool:
+    try:
+        return now - datetime.fromisoformat(saved["checked"]) >= timedelta(days=ZONE_EVERY_D)
+    except (TypeError, KeyError, ValueError):
+        return True
+
+
+async def fetch_tanks(c: Client, code: str, rows: int = 2000) -> list[dict]:
+    """한 시군(구)의 KLES 탱크 목록 — 화면 KLES모델조회의 검색과 같은 폼(keyword01 시도 · keyword02 시군구)."""
+    out, page = [], 1
+    while True:
+        j = await c.post("/dgt/forecast/selectTankList.do",
+                         {"keyword01": "48", "keyword02": code, "keyword03": "", "rainInfo": "1", "rainFrom": "",
+                          "rainTo": "", "st": "", "st1": "", "page": page, "rows": rows})
+        got = (j or {}).get("tankList") or []
+        out += [{k: r.get(k) for k in ("rainLttcId", "modelDstrcId", "watchPndg", "wrnngPndg")} for r in got]
+        total = _num((j or {}).get("totCnt")) or 0
+        if not got or len(out) >= total or page >= 20:
+            return out
+        page += 1
+
+
+async def check_zones(c: Client, now: datetime, force: bool = False) -> dict | None:
+    """한 달에 한 번(force 면 지금) 권역 · 기준값과 '한시적' 문구를 받아 지난번과 견준다. 바뀐 것이 있으면 텔레그램."""
+    saved = load_zones()
+    if not force and not zones_due(saved, now):
+        return saved
+    tried = _LIVE.get("zones_try")
+    if not force and tried and now - tried < timedelta(days=1):       # 실패한 뒤에는 하루 쉰다(10분마다 22번 부르지 않게)
+        return saved
+    _LIVE["zones_try"] = now
+    by = {}
+    for sg, code in SIGUN_CODES.items():
+        by[sg] = parse_tanks(await fetch_tanks(c, code))
+    if not any(by.values()):
+        raise SansataiError("KLES 탱크 목록이 비었다 — 화면 폼이 바뀌었을 수 있다(docs/api/sansatai.md)")
+    new = summarize_zones(by)
+    try:
+        new["intro"] = intro_note((await c.get(INTRO_PATH)).text)
+    except httpx.HTTPError:
+        new["intro"] = (saved or {}).get("intro")
+    new["checked"] = now.isoformat(timespec="seconds")
+    changes = diff_zones(saved, new)
+    new["log"] = ([{"at": new["checked"], "changes": changes}] if changes else []) + list((saved or {}).get("log") or [])
+    new["log"] = new["log"][:ZONE_KEEP_LOG]
+    _save_zones(new)
+    if changes:
+        log.warning("산사태 KLES 권역 변경: %s", " / ".join(changes))
+        from . import aiwatch                                         # 늦게 — 순환 import 를 피한다
+        if aiwatch.ready():
+            try:
+                await aiwatch.send("[산사태 권역 변경 · 산림청 KLES]\n" + "\n".join(f"- {x}" for x in changes)
+                                   + "\n위키 「산사태 예측정보와 토양함수지수」를 고칠 것")
+            except Exception as e:                                    # noqa: BLE001 — 알림 실패는 기록만
+                log.warning("권역 변경 알림 실패: %s", e)
+    return new
+
+
 # ── 스케줄 ─────────────────────────────────────────────────────────────
 async def _step(name: str, coro_fn, now: datetime):
     try:
@@ -518,6 +686,9 @@ async def run(now: datetime | None = None) -> None:
             v = await _step(name, lambda fn=fn: fn(c), now)
             if v is not None:
                 _LIVE[name] = v
+        z = await _step("zones", lambda: check_zones(c, now), now)    # 한 달이 안 지났으면 저장된 것만 읽는다
+        if z is not None:
+            _LIVE["zones"] = z
     bad = sorted(_LIVE["err"])
     db.log_collect("sansatai", not bad, now.strftime("%Y-%m-%d %H:%M"),
                    f"위험도 {(_LIVE['risk'] or {}).get('anal', '-')} · 예측 {len(_LIVE['pred'])}줄"
@@ -529,10 +700,19 @@ def unissued() -> list[dict]:
     return [s for s in _LIVE["status"] if not s["issued"]]
 
 
+def _zones_brief(z: dict | None) -> dict | None:
+    """화면용 — 시군별 탱크 수는 빼고 권역 표 · 임시 권역 · 마지막 확인 · 최근 변경만."""
+    if not z:
+        return None
+    return {"checked": z.get("checked"), "zones": z.get("zones"), "temp": z.get("temp"), "intro": z.get("intro"),
+            "last_change": (z.get("log") or [None])[0]}
+
+
 def status() -> dict:
     return {"demo": config.DEMO, "login": bool(credentials()), "at": _LIVE["at"], "err": _LIVE["err"],
             "risk": _LIVE["risk"], "pred": _LIVE["pred"], "status": _LIVE["status"], "unissued": unissued(),
             "mtn": _LIVE["mtn"], "aws": _LIVE["aws"], "mid": _LIVE["mid"],
+            "zones": _zones_brief(_LIVE.get("zones") or load_zones()),
             "grid": {"w": raw_size()[0], "h": raw_size()[1], "bbox": BBOX, "px": PX, "sub": SUB}}
 
 
@@ -553,6 +733,14 @@ if __name__ == "__main__":                                           # pragma: n
     db.init()
     if len(sys.argv) == 4 and sys.argv[1] == "backfill":
         print(f"{asyncio.run(backfill(sys.argv[2], sys.argv[3]))}줄 쌓음")
+    elif len(sys.argv) == 2 and sys.argv[1] == "zones":             # 권역 · 기준값을 지금 확인(한 달 기다리지 않고)
+        async def _z():
+            async with Client() as c:
+                await c.login()
+                return await check_zones(c, datetime.now(), force=True)
+        z = asyncio.run(_z())
+        print(json.dumps({k: z.get(k) for k in ("checked", "zones", "temp", "intro")} | {"changes": (z.get("log") or [{}])[0]},
+                         ensure_ascii=False, indent=1))
     else:
         asyncio.run(run())
         s = status()

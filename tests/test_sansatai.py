@@ -149,3 +149,107 @@ def test_password_tail_is_never_shown(tmp_path, monkeypatch):
     st = {k["name"]: k for k in apikeys.status()}
     assert st["SANSATAI_PW"]["set"] and st["SANSATAI_PW"]["tail"] == "" and "1234" not in str(st["SANSATAI_PW"])
     assert sansatai.credentials() == ("m48000abcdef", "secretpass1234")
+
+
+# ── KLES 권역 · 기준값 감시 (2026-12-02 화면 값으로) ──
+def _tank(z, w, a):
+    return {"rainLttcId": "1", "modelDstrcId": z, "watchPndg": w, "wrnngPndg": a}
+
+
+def test_parse_tanks_counts_zones_and_thresholds():
+    z = sansatai.parse_tanks([_tank("2-2", 46, 58), _tank("2-2", "46", "58"), _tank("2-5", 28, 35), {"modelDstrcId": ""}])
+    assert z == {"2-2": {"watch": 46, "warn": 58, "n": 2}, "2-5": {"watch": 28, "warn": 35, "n": 1}}
+
+
+def test_parse_tanks_keeps_every_threshold_when_a_zone_disagrees():
+    z = sansatai.parse_tanks([_tank("2-2", 46, 58), _tank("2-2", 47, 59)])
+    assert z["2-2"]["watch"] == [46, 47] and z["2-2"]["warn"] == [58, 59]
+
+
+def test_summarize_finds_temporary_fire_zones():
+    s = sansatai.summarize_zones({
+        "산청군": sansatai.parse_tanks([_tank("2-2", 46, 58), _tank("2-5", 28, 35)]),
+        "양산시": sansatai.parse_tanks([_tank("2-3", 53, 67), _tank("4-4", 41, 52)]),
+    })
+    assert s["temp"] == {"2-5": ["산청군"], "4-4": ["양산시"]}
+    assert s["zones"]["2-5"] == {"watch": 28, "warn": 35, "n": 1, "sigun": ["산청군"]}
+    assert s["sigun"]["양산시"] == {"2-3": 1, "4-4": 1}
+
+
+def test_intro_note_reads_the_temporary_sentence():
+    html = "<li>※ 중부권역(1-1)</li><li>※ 2025년 경남 대형산불 발생지역(2-5, 4-3, 4-4)을 추가하여 <b>한시적으로</b> 운영중임</li>"
+    assert sansatai.intro_note(html) == "2025년 경남 대형산불 발생지역(2-5, 4-3, 4-4)을 추가하여 한시적으로 운영중임"
+    assert sansatai.intro_note("<p>없음</p>") is None
+
+
+def test_diff_zones_reports_removed_new_and_changed():
+    old = {"zones": {"2-5": {"watch": 28, "warn": 35, "sigun": ["산청군"]}, "2-2": {"watch": 46, "warn": 58, "sigun": ["산청군"]}},
+           "intro": "…한시적으로 운영중임"}
+    new = {"zones": {"2-2": {"watch": 47, "warn": 59, "sigun": ["산청군"]}, "4-3": {"watch": 40, "warn": 50, "sigun": ["합천군"]}},
+           "intro": None}
+    d = sansatai.diff_zones(old, new)
+    assert any("2-5 (산불 임시 권역) 이 없어졌다" in x for x in d)
+    assert any("4-3 (산불 임시 권역) 이 새로 생겼다" in x and "합천군" in x for x in d)
+    assert any("2-2 기준이 바뀌었다" in x and "46→47" in x for x in d)
+    assert any("'한시적' 문구가 바뀌었다" in x for x in d)
+    assert sansatai.diff_zones(None, new) == [] and sansatai.diff_zones(new, new) == []
+
+
+def test_zones_due_monthly():
+    now = datetime(2026, 12, 2, 12)
+    assert sansatai.zones_due(None, now)
+    assert not sansatai.zones_due({"checked": "2026-11-20T00:00:00"}, now)
+    assert sansatai.zones_due({"checked": "2026-11-01T00:00:00"}, now)
+
+
+class _FakeClient:
+    def __init__(self, tanks):
+        self.tanks, self.calls = tanks, 0
+
+    async def post(self, path, data=None, need_login=True):
+        self.calls += 1
+        rows = self.tanks.get(data["keyword02"], [])
+        return {"tankList": rows, "totCnt": len(rows)}
+
+    async def get(self, path, **params):
+        class R:
+            text = "<p>※ 2025년 경남 대형산불 발생지역(2-5, 4-3, 4-4)을 추가하여 한시적으로 운영중임</p>"
+        return R()
+
+
+def test_check_zones_saves_and_logs_change(tmp_path, monkeypatch):
+    import asyncio
+    monkeypatch.setattr(config, "STATE", tmp_path)
+    monkeypatch.setattr(sansatai, "_LIVE", {**sansatai._LIVE, "zones_try": None})
+    sent = []
+    from app import aiwatch
+    monkeypatch.setattr(aiwatch, "ready", lambda: True)
+
+    async def _send(t):
+        sent.append(t)
+    monkeypatch.setattr(aiwatch, "send", _send)
+
+    c = _FakeClient({"48860": [_tank("2-2", 46, 58), _tank("2-5", 28, 35)]})
+    z = asyncio.run(sansatai.check_zones(c, datetime(2026, 12, 2), force=True))
+    assert z["temp"] == {"2-5": ["산청군"]} and "한시적" in z["intro"] and z["log"] == [] and not sent
+    assert c.calls == len(sansatai.SIGUN_CODES)
+    # 한 달 안이면 다시 부르지 않는다
+    assert asyncio.run(sansatai.check_zones(c, datetime(2026, 12, 20)))["checked"] == "2026-12-02T00:00:00"
+    assert c.calls == len(sansatai.SIGUN_CODES)
+    # 다음 달 — 임시 권역이 없어졌다
+    c2 = _FakeClient({"48860": [_tank("2-2", 46, 58)]})
+    z2 = asyncio.run(sansatai.check_zones(c2, datetime(2027, 1, 5)))
+    assert z2["temp"] == {} and z2["log"][0]["changes"] and "2-5" in sent[0]
+    assert sansatai.load_zones()["checked"] == "2027-01-05T00:00:00"
+
+
+def test_check_zones_rests_a_day_after_failure(tmp_path, monkeypatch):
+    import asyncio
+    import pytest
+    monkeypatch.setattr(config, "STATE", tmp_path)
+    monkeypatch.setattr(sansatai, "_LIVE", {**sansatai._LIVE, "zones_try": None})
+    c = _FakeClient({})
+    with pytest.raises(sansatai.SansataiError):
+        asyncio.run(sansatai.check_zones(c, datetime(2026, 12, 2, 10)))
+    n = c.calls
+    assert asyncio.run(sansatai.check_zones(c, datetime(2026, 12, 2, 10, 10))) is None and c.calls == n

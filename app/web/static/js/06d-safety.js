@@ -97,6 +97,21 @@ function sstBody() {
       : `<div class="nt">지난 6시간 걸린 곳 없음</div>`);
   const mtn = (SST.mtn || []).filter(m => m.mm > 0 && selHas(m.sigun)).sort((a, b) => b.mm - a.mm).slice(0, 5);
   if (mtn.length) o += `<div class="sec">산악기상 시간 강우 (산림청 관측소)</div>` + mtn.map(m => row("var(--ink-3)", m.name, `${m.mm}mm`, m.at.slice(11))).join("");
+  // 산불지역 임시 권역(2-5 · 4-3 · 4-4) — 기준이 낮아 같은 비에 예측정보가 먼저 뜬다. 서버가 한 달에 한 번 확인한다
+  const z = SST.zones;
+  o += `<div class="sec">산불지역 임시 권역 (산림청 KLES · 월 1회 확인)</div>`;
+  if (!z) o += `<div class="nt">${escH(SST.err?.zones || "아직 확인 전 — 계정이 있으면 한 달에 한 번 받는다")}</div>`;
+  else {
+    const fmt = v => Array.isArray(v) ? v.join("/") : (v ?? "-");
+    const tz = Object.entries(z.temp || {});
+    o += tz.length ? tz.map(([id, sg]) => { const d = z.zones?.[id] || {};
+      return row("var(--lv-warn)", `${id} 권역`, `주의보 ${fmt(d.watch)} · 경보 ${fmt(d.warn)} (토양함수지수)`, sg.join(" · ")); }).join("")
+      : `<div class="nt">경남에 임시 권역 없음</div>`;
+    const ch = z.last_change;
+    if (ch?.changes?.length) o += `<div class="nt w">${escH(String(ch.at || "").slice(0, 10))} 바뀜 — ${ch.changes.map(escH).join(" / ")}</div>`;
+    o += `<div class="nt">확인 ${escH(String(z.checked || "").slice(0, 10))}${z.intro ? ` · 「${escH(z.intro)}」` : ""}</div>`;
+    if (SST.err?.zones) o += `<div class="nt w">마지막 확인 실패 — ${escH(SST.err.zones)}</div>`;
+  }
   return o;
 }
 async function loadSafety() {

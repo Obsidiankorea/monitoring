@@ -32,6 +32,16 @@ IP등록: 불필요 (인터넷에서 열린다 — 행망 PC · 집 회선 둘 �
 | 산악기상(경남 41곳) | `/dgt/forecast/selectMtnWeatherStatusAll.do` | `wtherObsrrAddr=경상남도` `type=QPM`(또는 MQI) | 예 | 매시(격자 실황 강우) |
 | 산림청 AWS 10분 | `/dgt/forecast/selectMountainAWS10mList.do` | `wtherObsrrAddr=경상남도` `rows` | 예 | 10분 |
 | 중기(48시간) 예측 | `/midterm/tankAlarmList.do` | `selectSidoCode=48` | 예 | 발표 때(주기 미확인 — 비 올 때 본다) |
+| KLES 탱크(권역 · 기준값) | `/dgt/forecast/selectTankList.do` | 화면 폼 `keyword01=48` `keyword02`(시군구 코드) `keyword03`(읍면동) `rainInfo` `rainFrom`/`rainTo` `st`/`st1` + `page` `rows` → `tankList[]`(`rainLttcId` 탱크 · `modelDstrcId` 권역 · `watchPndg` 주의보 기준 · `wrnngPndg` 경보 기준 · `ratio`/`pndg`/`rnfll` 실황 · `…1` 1시간 예측) · `totCnt` | 예 | **한 달에 한 번**(시군구 22곳) |
+| 시스템소개 '한시적' 문구 | `GET /systemInfo/prediction.do` | — | 예 | 위와 함께 |
+
+### 산불지역 임시 권역 감시 (`check_zones`, 2026-12-02)
+- 산림청이 2025 경남 대형산불 지역에 **임시 권역 2-5 · 4-3 · 4-4** 를 '한시적으로' 둔다(시스템소개). 기준이 낮다 — 화면 값 2-5 주의보 28 · 경보 35, 4-4 41 · 52(2-2 는 46 · 58). 2026-12-02 경남은 산청 · 진주 · 하동(2-5), 양산(4-4).
+- `run()` 이 10분마다 부르지만 **마지막 확인이 30일 지났을 때만** 22개 시군구 탱크 목록과 '한시적' 문장을 받는다. 실패하면 하루 쉰다.
+- 결과는 `<STATE>/sansatai_zones.json`(권역별 기준 · 탱크 수 · 걸린 시군, 시군별 권역 탱크 수, 문구, 변경 기록 50건). 지난번과 다르면(권역이 없어짐 · 생김 · 기준 바뀜 · 시군 바뀜 · 문구 바뀜) 로그와 **텔레그램**(봇이 설정돼 있으면).
+- 화면: 지도 층 '산사태'(J) 설명 칸 「산불지역 임시 권역」. API `/api/sansatai` 의 `zones`.
+- 지금 바로: `.venv\Scripts\python.exe -m app.sansatai zones`(로그인 필요).
+- ⚠️ 폼 · 응답 칸은 화면 스크립트(`/js/dgt/forecast/mapleTankList.js`)와 화면 폼에서 읽은 것이고, 계정이 없는 PC 에서 짜서 **실제 응답으로는 아직 못 돌려 봤다**. 처음 돌 때 탱크가 0개면 `SansataiError` 로 멈춘다 — `sortParams` 등 빠진 폼 값이 있는지 본다.
 
 코드: `alarmType` 1 주의보 · 3 예비경보 · 2 경보(화면 `alarmTypeText`). `frcstIssuKindCd` 가 `-` 면 예측만 있고 시군 발령이 없다.
 
@@ -62,4 +72,4 @@ IP등록: 불필요 (인터넷에서 열린다 — 행망 PC · 집 회선 둘 �
 
 ## 아직 안 붙인 것 (권한은 있음)
 - `/dgt/forecast/alertSearchList.do` 예보 발령 이력 — `prctnInfoArcd=48000` 으로 걸러지지 않아(충남이 섞여 옴) 보류. 시군 발령은 재난안전데이터(app/safety.py)로 받는다.
-- `/forecast/selectCbsSendResultList.do` CBS 발송 결과, `/api/broadcast/riskhistory/list.do` 위험예측 이력(JSON 본문), `KLES 모델` — 쓸 자리가 생기면.
+- `/forecast/selectCbsSendResultList.do` CBS 발송 결과, `/api/broadcast/riskhistory/list.do` 위험예측 이력(JSON 본문) — 쓸 자리가 생기면. (KLES 탱크는 위 '임시 권역 감시'로 붙였다.)
