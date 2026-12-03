@@ -158,6 +158,7 @@ async def _demo_events() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db.init()
+    db.keep_wal()
     _auth.init()
     # 지구 좌표 — 켤 때마다 브이월드에 묻고 메모리에만(약관: 저장 금지, app/geocode.py). 수집기와 상관없이
     asyncio.create_task(geocode.run())

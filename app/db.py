@@ -244,10 +244,34 @@ CREATE TABLE IF NOT EXISTS app_session (
 """
 
 
+WAL_LIMIT = 64 * 1024 * 1024       # 붙들어 두면 -wal 이 안 지워진다 — 크게 불어난 뒤(VACUUM 등)에는 이 크기로 줄인다
+
+
 def connect() -> sqlite3.Connection:
     con = sqlite3.connect(DB_PATH, timeout=10)
     con.row_factory = sqlite3.Row
+    con.execute(f"PRAGMA journal_size_limit={WAL_LIMIT}")
     return con
+
+
+_keeper: sqlite3.Connection | None = None
+
+
+def keep_wal() -> None:
+    """서버가 떠 있는 동안 연결 하나를 열어 둔다 — 마지막 연결이 닫히면 -wal · -shm 이 지워지고,
+    state/ 를 읽기 전용으로 붙인 Rust 판(monitoring-rs)은 그 파일을 만들 수 없어 DB 를 못 연다.
+    읽기를 끝까지 마쳐 트랜잭션을 남기지 않는다(체크포인트를 막지 않게)."""
+    global _keeper
+    release_wal()
+    _keeper = sqlite3.connect(DB_PATH, timeout=10, check_same_thread=False)
+    _keeper.execute("SELECT COUNT(*) FROM sqlite_master").fetchall()
+
+
+def release_wal() -> None:
+    global _keeper
+    if _keeper is not None:
+        _keeper.close()
+        _keeper = None
 
 
 @contextmanager
