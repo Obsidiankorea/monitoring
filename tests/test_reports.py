@@ -442,3 +442,20 @@ def test_sample_only_listed_cases_with_pages(monkeypatch, tmp_path):
     assert next(x for x in c.get("/api/reports").json()["reports"] if x["id"] == "nature")["spl"]["pages"] == 2
     tm = next(x for x in c.get("/api/reports").json()["reports"] if x["id"] == "typhoon_meeting")
     assert not tm["ready"] and tm["broken"]
+
+
+@pytest.mark.parametrize("bad", ["@evil.test/x.hwp", ".evil.test/x.hwp", "9/x.hwp", "@evil.test/x.brief.json"])
+def test_file_address_outside_report_server_gets_no_token(keys, bad):
+    """보고서 서버가 준 파일 주소가 그 서버 밖이면 부르지 않는다 — 토큰이 따라 나간다."""
+    seen: list = []
+    stored = "x.brief.json" if bad.endswith(".brief.json") else "x.hwp"
+    good = ["/files/x.hwp"] if stored.endswith(".brief.json") else []
+    body = {"ok": True, "names": ["x.hwp"] * len(good) + [stored], "files": good + [bad]}
+    with pytest.raises((RuntimeError, httpx.InvalidURL), match="보고서 서버 밖|Invalid port"):   # 못 읽는 주소도 부르지 않는다
+        reports.fetch("report", {}, _fake(seen, body=body), meta={})
+    assert all((r.url.host, r.url.port) == ("nas.test", 8765) for r in seen)
+
+
+def test_mask_hides_env_token(keys, monkeypatch):
+    monkeypatch.setenv("GN_REPORT_TOKEN", "env-token-abc")
+    assert reports._mask("x env-token-abc y " + TOK) == "x *** y ***"

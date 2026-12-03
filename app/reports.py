@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import threading
@@ -24,6 +25,8 @@ from urllib.parse import quote
 import httpx
 
 from . import config
+
+log = logging.getLogger("reports")
 
 URL0 = "http://100.106.116.92:8765"
 TIMEOUT = 1500                                     # 풍수해보고는 1분 안팎 · 기상청이 느리면 몇 분(늦은 자료는 보고서 서버가 빼고 만든다) · 다른 작업이 잠금을 쥐고 있으면 그만큼 더
@@ -147,11 +150,20 @@ def tg_ready() -> bool:
 def _mask(text: object) -> str:
     """오류 글에서 토큰을 지운다 — jaenan 토큰 · 텔레그램 토큰."""
     t = str(text)
-    for k in ("JAENAN_TOKEN", "TELEGRAM_BOT_TOKEN"):
-        v = config.KEYS.get(k) or ""
+    for v in (_tok(), config.KEYS.get("JAENAN_TOKEN"), config.KEYS.get("TELEGRAM_BOT_TOKEN")):
         if v:
             t = t.replace(v, "***")
     return t
+
+
+def _file_url(f: str) -> str:
+    """보고서 서버가 준 파일 주소 → 받을 주소. 그 서버 밖을 가리키면 RuntimeError —
+    ⚠️ 그대로 이어 붙이면 `@다른곳/x` 같은 값에 토큰(Bearer)이 밖으로 나간다."""
+    base, u = httpx.URL(url()), httpx.URL(f"{url()}{f}")
+    if (u.scheme, u.host, u.port, u.userinfo) != (base.scheme, base.host, base.port, base.userinfo):
+        log.warning("보고서 서버가 준 파일 주소가 그 서버 밖을 가리킨다 — 받지 않는다")
+        raise RuntimeError("보고서 파일 주소가 보고서 서버 밖이다")
+    return str(u)
 
 
 # 시연(8001) — 기상상황보고(LIVE)는 지금 시각으로 실제로 만들고(못 만들면 샘플), 나머지는 미리 받아 둔 샘플 파일을 준다.
@@ -436,13 +448,13 @@ def fetch(rid: str, opts: dict | None = None, client: httpx.Client | None = None
         hwp = [x for x in pairs if x[0].lower().endswith((".hwp", ".hwpx"))]
         out = []
         for f, stored in hwp[:1] or pairs:          # 한글 보고서는 .hwp 하나, 그림 작업은 전부
-            got = c.get(f"{url()}{f}", headers=hd)
+            got = c.get(_file_url(f), headers=hd)
             if got.status_code != 200 or not got.content:
                 raise RuntimeError(f"보고서 파일을 받지 못했다({got.status_code})")
             out.append((file_name(stored, r), got.content))
         brief = [f for f, stored in pairs if stored.endswith(".brief.json")]
         if brief and meta is not None:             # 태풍 보고서의 휴대폰 브리핑 자료 — 공개 링크로 연다(app/share.py)
-            got = c.get(f"{url()}{brief[0]}", headers=hd)
+            got = c.get(_file_url(brief[0]), headers=hd)
             if got.status_code == 200 and got.content:
                 meta["brief"] = got.content
         if meta is not None:                       # 화면 팝업 — 이번 파일에 쓴 기상청 자료 시각(jaenan) + 이번 요청에 넣은 우리 자료 시각
