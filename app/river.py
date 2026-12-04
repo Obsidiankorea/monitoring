@@ -16,7 +16,7 @@ from pathlib import Path
 
 import httpx
 
-from . import clock, config, db
+from . import clock, config, db, keymask
 from .domain.gridproj import hr_xy
 
 log = logging.getLogger("river")
@@ -364,10 +364,10 @@ async def run() -> None:
     try:
         await refresh()
     except Exception as e:                                    # noqa: BLE001
-        _LIVE["err"] = str(e)[:160].replace(_key(), "***")
+        _LIVE["err"] = keymask.hide(e, _key())[:160]
         log.warning("하천 수집 실패: %s", _LIVE["err"])
         return
     try:
         await _notify()
     except Exception as e:                                    # noqa: BLE001
-        log.warning("하천 알림 실패: %s", str(e)[:100].replace(_key(), "***"))
+        log.warning("하천 알림 실패: %s", keymask.hide(e, _key())[:100])

@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 
 import httpx
 
-from . import config, db, queries
+from . import config, db, keymask, queries
 
 log = logging.getLogger("its")
 
@@ -77,7 +77,7 @@ async def run() -> None:
             raise RuntimeError(str((j.get("header") or {}).get("resultMsg")))
         _LIVE.update(at=now.isoformat(timespec="seconds"), err=None, rows=parse(j, now))
     except Exception as e:                                    # noqa: BLE001
-        _LIVE["err"] = str(e)[:160].replace(_key(), "***")
+        _LIVE["err"] = keymask.hide(e, _key())[:160]
         log.warning("재난상황정보 수집 실패: %s", _LIVE["err"])
 
 

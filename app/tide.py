@@ -15,7 +15,7 @@ from datetime import date, datetime, timedelta
 
 import httpx
 
-from . import config
+from . import config, keymask
 from .domain.gridproj import hr_xy
 
 log = logging.getLogger("tide")
@@ -51,7 +51,7 @@ def _key() -> str:
 
 def _mask(e: object) -> str:
     t = str(e) or type(e).__name__                         # 시간 초과는 글이 비어 있다
-    return t.replace(_key(), "***") if _key() else t
+    return keymask.hide(t, _key())
 
 
 def stage(st: dict, v: float | None) -> int | None:

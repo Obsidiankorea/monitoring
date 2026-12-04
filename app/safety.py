@@ -21,7 +21,7 @@ from datetime import datetime, timedelta
 
 import httpx
 
-from . import config, db
+from . import config, db, keymask
 
 log = logging.getLogger("safety")
 
@@ -235,7 +235,7 @@ async def run() -> None:
                 _LIVE["at"][name] = now.isoformat(timespec="seconds")
                 _LIVE["err"].pop(name, None)
             except Exception as e:                                   # noqa: BLE001
-                _LIVE["err"][name] = str(e)[:160].replace(_key(name), "***")
+                _LIVE["err"][name] = keymask.hide(e, _key(name))[:160]
                 log.warning("safetydata %s 실패: %s", name, _LIVE["err"][name])
 
 
