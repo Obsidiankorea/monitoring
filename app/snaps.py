@@ -31,6 +31,15 @@ log = logging.getLogger("snaps")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 _LOCK = threading.Lock()
 JOB: dict | None = None          # 지금 굳히는 중인 것 {name, started, done, error, meta}
+ON_JOB = None                    # JOB 이 바뀔 때 부를 것(main.runtime_write — Rust 판이 /api/snaps 의 job 을 읽는다). 없으면 오늘과 같다
+
+
+def _job_changed() -> None:
+    if ON_JOB:
+        try:
+            ON_JOB()
+        except Exception:                            # noqa: BLE001 — 굳히기는 그대로
+            log.exception("JOB 알림 실패")
 
 
 def root() -> Path:
@@ -285,6 +294,7 @@ def start(**kw) -> dict:
         raise FileExistsError(name)
     JOB = {"name": name, "started": datetime.now().strftime("%H:%M:%S"), "done": False, "error": None, "meta": None}
     job = JOB
+    _job_changed()
 
     def run():
         try:
@@ -294,6 +304,7 @@ def start(**kw) -> dict:
             job["error"] = f"{type(e).__name__}: {e}"[:200]
         finally:
             job["done"] = True
+            _job_changed()
 
     threading.Thread(target=run, name="snap-make", daemon=True).start()
     return job

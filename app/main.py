@@ -13,6 +13,7 @@ import gzip
 import logging
 import os
 import sys
+import threading
 
 # ⚠️ 시연(--snap)은 설정(config)을 읽기 **전에** 정해야 한다 — python -m app.main 은 이 파일을 먼저 돌려
 #    config 를 읽어 버리고, uvicorn 이 app.main 을 다시 부를 때는 이미 읽힌 config 를 그대로 쓴다
@@ -89,14 +90,120 @@ def intervals() -> dict:
     return {k: (v if (k == "alerts" and not sv["alerts"]) else max(v, sv["min"] * 60)) for k, v in cur.items()}
 
 
+_APPLIED: dict = {"v": None}        # 스케줄러에 마지막으로 건 수집 주기 — sync_settings 가 DB 와 견준다
+
+
 def reschedule_all() -> None:
     sched = getattr(app.state, "sched", None)
     if not sched:
         return
-    for k, sec in intervals().items():
+    cur = intervals()
+    _APPLIED["v"] = cur
+    for k, sec in cur.items():
         job = sched.get_job(k)
         if job:
             job.reschedule("interval", seconds=sec)
+
+
+# ── 다른 프로그램(Rust 판 gn-monitor-rs)과 같이 볼 때 ─────────────────────────────
+# Rust 판은 같은 state 를 읽고, 스위치를 켜면 DB 설정 몇 개를 쓴다. 이 프로세스의 기억(스케줄러 · 보고 캐시)과 메모리 값은
+# 그 판이 볼 수 없어 — ① DB 설정이 바뀌었으면 여기서 다시 읽어 맞추고(sync_settings), ② 메모리 값 몇 개를 state/runtime.json 에 적는다.
+# 파이썬 판 혼자 돌 때는 답 · 수집이 오늘과 같다(파일 하나를 30초마다 다시 쓰는 것만 더해진다).
+SHARED_EVERY = 30                    # 초 — runtime.json 다시 쓰기 · 설정 다시 읽기
+_SEEN: dict = {}                     # 설정 열쇠 → 마지막으로 본 DB 글
+_SYNC_KEYS = ("sigun_stage_over", "ai_wiki")
+
+
+def skip_set() -> set[str]:
+    """SKIP_COLLECT(쉼표) — 끌 수집기 · 주기 일 이름."""
+    return {x.strip() for x in os.environ.get("SKIP_COLLECT", "").split(",") if x.strip()}
+
+
+def skipped(name: str) -> bool:
+    """그 주기 일을 이 프로세스가 돌리지 않는가 — 스케줄뿐 아니라 '곧바로 한 번'(대기 걸기 · 첫 요청 · 키 넣기)도 건너뛴다."""
+    return name in skip_set()
+
+
+def _settings_raw() -> dict:
+    with db.tx() as con:
+        return {r["key"]: r["value"] for r in con.execute(
+            f"SELECT key, value FROM setting WHERE key IN ({','.join('?' * len(_SYNC_KEYS))})", _SYNC_KEYS)}
+
+
+def settings_seen() -> None:
+    """이 프로세스가 방금 쓴 설정 — 다음 sync_settings 가 '밖에서 바뀜'으로 보지 않게(기억은 쓴 쪽이 이미 비웠다)."""
+    try:
+        raw = _settings_raw()
+    except Exception:                                       # noqa: BLE001 — DB 가 아직 없을 때
+        return
+    _SEEN.update({k: raw.get(k) for k in _SYNC_KEYS})
+
+
+def sync_settings() -> list[str]:
+    """DB 설정을 이 프로세스 밖(Rust 판)이 바꿨으면 기억을 맞춘다 — 바뀐 것 이름들. 처음 부르면 지금 값을 기억만 한다.
+    수집 주기 · 절약 모드 → 스케줄러 다시 걸기(PUT /api/settings/intervals · saver 와 같은 일), 사람이 바꾼 단계 → 보고 캐시 · 근접 목록 비우기
+    (PUT /api/ai/sigunstage 와 같은 일), 위키 폴더 → 위키 기억 전부 비우기(PUT /api/settings/ai-wiki 와 같은 일)."""
+    out = []
+    try:
+        if _APPLIED["v"] is not None and getattr(app.state, "sched", None) and intervals() != _APPLIED["v"]:
+            reschedule_all()
+            out.append("intervals")
+        raw = _settings_raw()
+    except Exception as e:                                  # noqa: BLE001 — 설정이 깨졌으면 다음 차례에(PUT 도 같은 데서 500)
+        log.warning("설정 다시 읽기 실패: %s", str(e)[:200])
+        return out
+    first = not _SEEN
+    changed = [k for k in _SYNC_KEYS if raw.get(k) != _SEEN.get(k)]
+    _SEEN.update({k: raw.get(k) for k in _SYNC_KEYS})
+    if first or not changed:
+        return out
+    from . import ai, aireport
+    if "ai_wiki" in changed:
+        ai.reset_wiki_cache()
+    else:
+        aireport.reset_cache()
+    aiwatch._SNAP["v"] = None
+    log.info("DB 설정이 밖에서 바뀌었다 — 기억을 맞춘다: %s", ", ".join(changed))
+    return out + changed
+
+
+_RT_LOCK = threading.Lock()
+_RT = {"on": False}                  # 서버로 떴을 때만(lifespan) 쓴다 — 시험(TestClient) · 도구가 import 해도 파일을 만들지 않게
+
+
+def runtime_write() -> None:
+    """이 프로세스만 아는 값 → state/runtime.json(Rust 판이 /api/status · /api/origin · /api/snaps 를 같게 답하게).
+    at 은 쓴 시각(초) — 30초마다 다시 쓴다(읽는 쪽은 오래된 파일을 믿지 않는다). 못 쓰면 조용히 넘어간다."""
+    import time as _t
+    if not _RT["on"]:
+        return
+    d = {"v": 1, "pid": os.getpid(), "at": _t.time(), "reports_busy": REP_BUSY["n"], "collecting": _collecting(),
+         "demo": config.DEMO, "snap": config.SNAP, "state": str(config.STATE), "snaps_dir": str(config.SNAPS),
+         "snaps_job": snaps.JOB}
+    try:
+        text = json.dumps(d, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError):                         # 굳히기 결과(meta)를 JSON 글로 못 쓴다 — 읽는 쪽은 그 칸을 모른다고 본다
+        d["snaps_job"] = None
+        d["snaps_job_unknown"] = True
+        text = json.dumps(d, ensure_ascii=False, allow_nan=False)
+    p = config.STATE / "runtime.json"
+    try:
+        with _RT_LOCK:
+            tmp = p.with_name(f".runtime.{os.getpid()}.tmp")
+            tmp.write_text(text, "utf-8")
+            os.replace(tmp, p)
+    except OSError as e:
+        log.debug("runtime.json 못 씀: %s", e)
+
+
+async def _shared_loop() -> None:
+    while True:
+        await asyncio.sleep(SHARED_EVERY)
+        try:
+            sync_settings()
+            runtime_write()
+        except Exception:                                   # noqa: BLE001 — 다음 차례에 다시
+            log.exception("runtime.json · 설정 다시 읽기 실패")
 
 
 # 한 자료를 두 번 동시에 받지 않게 — 주기가 겹치거나 수동 조회가 끼어들 수 있다
@@ -174,16 +281,27 @@ async def lifespan(app: FastAPI):
         except Exception:                                   # noqa: BLE001
             log.exception("시연 선행 강우 실패")
         asyncio.create_task(_demo_events())
+    # 다른 프로그램(Rust 판)과 나눠 보는 상태 파일 · DB 설정 다시 읽기 — 수집기를 끈 개발용(NO_COLLECT)에서도
+    sync_settings()
+    _RT["on"] = True
+    snaps.ON_JOB = runtime_write
+    shared = asyncio.create_task(_shared_loop())
     if os.environ.get("NO_COLLECT") == "1":
         # 화면만 띄운다(개발용). ⚠️ 같은 PC 에서 수집기가 둘 돌면 기상청 호출이 두 배가 된다.
         log.info("수집기 끔(NO_COLLECT) — 저장된 자료만 보여 준다")
         app.state.sched = None
-        yield
+        runtime_write()
+        try:
+            yield
+        finally:
+            shared.cancel()
         return
     sched = AsyncIOScheduler(timezone="Asia/Seoul")   # 시각은 전부 KST. UTC로 바꾸지 않는다.
     app.state.sched = sched
-    # 수집기 골라 끄기 — SKIP_COLLECT=bangjae 처럼(쉼표). 언레이드(집)에서는 스방(내부망)에 접속할 수 없어 실패만 쌓인다
-    skip = {x.strip() for x in os.environ.get("SKIP_COLLECT", "").split(",") if x.strip()}
+    # 수집기 · 주기 일 골라 끄기 — SKIP_COLLECT=bangjae 처럼(쉼표). 언레이드(집)에서는 스방(내부망)에 접속할 수 없어 실패만 쌓인다.
+    # 주기 일 이름(maint · reportwait · aiwatch · judgewarm · lawwatch · rhwpwatch · river · safety · sansatai · its)도 받는다 —
+    # Rust 판이 그 일을 맡는 날 파이썬 판 것을 하나씩 끈다(스케줄 · 곧바로 한 번 둘 다). 이름이 없으면 오늘과 같다
+    skip = skip_set()
     app.state.skip = skip
     if skip:
         log.info("수집기 끔(SKIP_COLLECT): %s", ", ".join(sorted(skip)))
@@ -192,31 +310,32 @@ async def lifespan(app: FastAPI):
             continue
         sched.add_job(run_one, "interval", seconds=sec, args=[kind],
                       id=kind, max_instances=1, coalesce=True)
+    _APPLIED["v"] = intervals()
+
+    def add(fn, trigger, job_id, **kw):
+        if job_id not in skip:
+            sched.add_job(fn, trigger, id=job_id, max_instances=1, coalesce=True, **kw)
+
     # AI 기준 근접 알림 — 5분마다 훑는다. 켜 둔 서버에서만 보낸다(설정 › AI 알림, 기본 끔 — aiwatch.py)
-    sched.add_job(aiwatch.run, "interval", seconds=300, id="aiwatch", max_instances=1, coalesce=True)
+    add(aiwatch.run, "interval", "aiwatch", seconds=300)
     # 상황판단 창 미리 계산 — 2분마다, 최근 15분 안에 창을 연 기본 인자만(app/judge.warm). 시연에서는 돌지 않는다
-    sched.add_job(_judge_warm, "interval", seconds=120, id="judgewarm", max_instances=1, coalesce=True)
+    add(_judge_warm, "interval", "judgewarm", seconds=120)
     # 보고서 17시 대기 — 1분마다, 걸린 것이 있을 때만(app/reports.py wait_tick)
-    sched.add_job(_reports_tick, "interval", seconds=60, id="reportwait", max_instances=1, coalesce=True)
+    add(_reports_tick, "interval", "reportwait", seconds=60)
     # 법령 변경 감시 — 하루 한 번(LAW_OC 가 있는 서버에서만). 위키는 고치지 않고 제안 파일만 남긴다(app/lawwatch.py)
-    sched.add_job(lawwatch.run, "cron", hour=9, minute=10, id="lawwatch", max_instances=1, coalesce=True)
+    add(lawwatch.run, "cron", "lawwatch", hour=9, minute=10)
     # rhwp 새 판 알림 — 하루 한 번, 보고서 서버의 판과 다르면 텔레그램 한 번(app/rhwpwatch.py). 올리지는 않는다
-    sched.add_job(rhwpwatch.run, "cron", hour=9, minute=15, id="rhwpwatch", max_instances=1, coalesce=True)
+    add(rhwpwatch.run, "cron", "rhwpwatch", hour=9, minute=15)
     # 하천 수위 · 댐 · 보 — 10분마다(HRFCO_KEY 가 있는 서버에서만, app/river.py). 켠 지 20초 뒤 첫 수집
-    sched.add_job(river.run, "interval", minutes=10, id="river", max_instances=1, coalesce=True,
-                  next_run_time=datetime.now() + timedelta(seconds=20))
+    add(river.run, "interval", "river", minutes=10, next_run_time=datetime.now() + timedelta(seconds=20))
     # 재난안전데이터 — 산사태 예보 · 예측, 위험저수지, 침수흔적(키마다 따로, 하루 1000건 — app/safety.py). 켠 지 40초 뒤 첫 수집
-    sched.add_job(safety.run, "interval", minutes=10, id="safety", max_instances=1, coalesce=True,
-                  next_run_time=datetime.now() + timedelta(seconds=40))
+    add(safety.run, "interval", "safety", minutes=10, next_run_time=datetime.now() + timedelta(seconds=40))
     # 산림청 산사태정보시스템 — 강우반영 위험도(공개, 새 분석 시각일 때만 그림) + 계정이 있으면 실황 · 예측 · 발령 현황 · 산악기상(app/sansatai.py)
-    if "sansatai" not in skip:
-        sched.add_job(sansatai.run, "interval", minutes=10, id="sansatai", max_instances=1, coalesce=True,
-                      next_run_time=datetime.now() + timedelta(seconds=50))
+    add(sansatai.run, "interval", "sansatai", minutes=10, next_run_time=datetime.now() + timedelta(seconds=50))
     # 지하차도 침수 위험 경보 — 경남 호우특보 중에만 부른다(ITS_KEY, 월 1000건 — app/its.py)
-    sched.add_job(its.run, "interval", minutes=15, id="its", max_instances=1, coalesce=True)
+    add(its.run, "interval", "its", minutes=15)
     # 하루 한 번 묵은 자료 치우기 — 안 하면 DB 와 이미지 캐시가 계속 자란다
-    sched.add_job(_nightly, "cron", hour=4, minute=20, id="maint",
-                  max_instances=1, coalesce=True)
+    add(_nightly, "cron", "maint", hour=4, minute=20)
     sched.start()
     if origin.mode() == "mix" and origin.remote():
         # 설정 '서버 + 이 PC 스방' — 스방만 이 PC 가 수집한다(기상청은 서버가 받은 것을 읽는다)
@@ -233,9 +352,11 @@ async def lifespan(app: FastAPI):
         log.info("수집기 시작: %s", INTERVALS)
         if "alerts" not in skip:
             asyncio.create_task(alerts.backfill_raw())   # 특보 원자료 지난 72시간 — 보고서 서버가 기상청 대신 읽게
+    runtime_write()
     try:
         yield
     finally:
+        shared.cancel()
         sched.shutdown(wait=False)
 
 
@@ -884,6 +1005,7 @@ async def api_judge(request: Request, sigun: str = "all", k: float = 1.0, add_h:
     min=50 이면 지금 · 예보(초단기 포함)로 50% 까지 못 오르는 지구는 빼고(n_all 은 전체 수, 시군 차트는 전체로) — r 지구는 남긴다(주소로 바로 연 지구).
     결과는 judge.BTTL 초 캐시(computed_at = 계산 시각), fresh=1 이면 다시 센다."""
     from . import judge
+    sync_settings()
     me = f"http://127.0.0.1:{os.environ.get('PORT', '8000')}"
     try:
         got = await asyncio.to_thread(judge.cached, sigun, me, max(0.5, min(3.0, k)), max(0.0, min(100.0, add_h)), max(0.0, min(500.0, add_24)), bool(series), sb if sb in ("grid", "aws") else None,
@@ -900,6 +1022,7 @@ async def api_ai_situation(sigun: str, base: str | None = None, k: float = 1.0):
     """AI 상황판단 — 시군 하나의 지금 수치(이 서버 API)와 LLM 위키 기준(산사태 지구 대피기준까지 %)을 맞대 놓는다.
     판단하지 않는다(app/ai.py). base 를 주면 그 대시보드 서버의 자료로(시험용 — 예: NAS)."""
     from . import ai
+    sync_settings()
     me = base or f"http://127.0.0.1:{os.environ.get('PORT', '8000')}"
     try:
         s = await asyncio.to_thread(ai.situation, sigun, me, max(0.5, min(2.0, k)))
@@ -967,7 +1090,7 @@ async def api_tide():
 @app.get("/api/river")
 async def api_river():
     """지도 레이어 '하천·댐' — 경남 수위 · 댐 · 보 최신값(10분)과 홍수예보 발령. 키가 없으면 on=false."""
-    if river.status()["on"] and not config.DEMO and not river._LIVE["at"]:
+    if river.status()["on"] and not config.DEMO and not river._LIVE["at"] and not skipped("river"):
         await river.run()                                     # 첫 요청이 스케줄러보다 먼저 오면 그 자리에서 한 번 받는다
     return river.status() | {"road": its.status()}
 
@@ -985,7 +1108,7 @@ async def api_slide_put(body: dict):
     if m not in ("auto", "on"):
         raise HTTPException(400, "mode 는 auto · on")
     db.put_setting("sd_slide", {"mode": m})
-    if safety.slide_why():
+    if safety.slide_why() and not skipped("safety"):
         safety._LIVE["at"].pop("fcst", None)
         safety._LIVE["at"].pop("pred", None)
         await safety.run()
@@ -1008,7 +1131,7 @@ async def api_safety_flood():
 @app.get("/api/sansatai")
 async def api_sansatai():
     """산림청 산사태정보시스템 — 강우반영 위험도 요약(시군별 등급 칸 수) · 실황 · 예측(읍면동) · 발령 현황(미발령) · 산악기상."""
-    if not config.DEMO and not sansatai._LIVE["at"]:
+    if not config.DEMO and not sansatai._LIVE["at"] and not skipped("sansatai"):
         await sansatai.run()                                   # 첫 요청이 스케줄러보다 먼저 오면 그 자리에서 한 번
     return sansatai.status()
 
@@ -1073,9 +1196,9 @@ async def api_keys_put(body: dict):
         raise HTTPException(400, str(e)) from e
     except OSError as e:
         raise HTTPException(500, f"파일에 쓰지 못했다 — {e}") from e
-    if body.get("name") == "HRFCO_KEY":                       # 키를 넣자마자 한 번 받아 지도에 바로 뜨게
+    if body.get("name") == "HRFCO_KEY" and not skipped("river"):   # 키를 넣자마자 한 번 받아 지도에 바로 뜨게
         asyncio.create_task(river.run())
-    if str(body.get("name") or "").startswith("SD_"):
+    if str(body.get("name") or "").startswith("SD_") and not skipped("safety"):
         asyncio.create_task(safety.run())
     return {"keys": apikeys.status(), "demo": config.DEMO}
 
@@ -1098,6 +1221,7 @@ async def api_ai_sigunstage_put(body: dict):
         raise HTTPException(400, str(e)) from e
     aireport.reset_cache()
     aiwatch._SNAP["v"] = None                                # 근접 목록 캐시(2분)도 비운다
+    settings_seen()
     return ai.sigun_stages(queries.alerts().get("data") or {}, ai.overrides())
 
 
@@ -1119,6 +1243,7 @@ async def api_ai_task(body: dict):
 async def api_ai_watch():
     """지금 위키 기준(통제 · 사전대피 · 긴급대피)에 가까워졌거나(70%↑) 넘은 곳 — 지도 표식 · 왼쪽 위험 아이콘용.
     텔레그램 알림 설정과 무관하게 언제나 읽는다(2분 캐시)."""
+    sync_settings()
     try:
         return await asyncio.to_thread(aiwatch.snapshot, _ai_base(None))
     except Exception as e:                      # noqa: BLE001
@@ -1143,6 +1268,7 @@ async def api_ai_report(sigun: str | None = None, base: str | None = None, mode:
     """AI 상황판단 보고 — 시군이 없으면 경남 전체. 상황 · 중요한 점 · 할 일 · 살펴볼 곳 · 다음 확인 · 참고(책자 쪽수).
     규칙으로 만든다(LLM 없이). 예상 질문 목록을 같이 준다(app/aireport.py)."""
     from . import aireport, llm
+    sync_settings()
     try:
         r = await asyncio.to_thread(aireport.report, _ai_base(base), sigun or None, mode)
         from . import ai
@@ -1179,6 +1305,7 @@ async def api_ai_wiki_put(body: dict, request: Request):
     if (request.client.host if request.client else "") not in ("127.0.0.1", "::1"):
         raise HTTPException(403, "위키 폴더는 서버를 켠 PC 의 화면에서만 바꿀 수 있다(서버는 환경변수 GN_WIKI)")
     r = await asyncio.to_thread(ai.set_wiki, str(body.get("path") or ""))
+    settings_seen()
     if not r["saved"]:
         why = "폴더가 없다" if not r["dir"] else "tools/lookup.py 가 없다" if not r["lookup"] else "문서(.md)가 없다"
         raise HTTPException(400, f"위키로 쓸 수 없다 — {why}: {r['path']}")
@@ -1267,10 +1394,12 @@ REP_BUSY = {"n": 0}      # 지금 보고서 서버를 기다리는 요청 수 �
 @app.post("/api/reports/run")
 async def api_reports_run(body: dict):
     REP_BUSY["n"] += 1
+    runtime_write()
     try:
         return await _reports_run(body)
     finally:
         REP_BUSY["n"] -= 1
+        runtime_write()
 
 
 async def _reports_run(body: dict):
@@ -1451,7 +1580,8 @@ async def api_reports_wait_set(body: dict):
         st = reports.wait_set(str(body.get("id") or ""), body.get("opts") if isinstance(body.get("opts"), dict) else {}, body.get("tg") is True)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
-    asyncio.get_running_loop().run_in_executor(None, reports.wait_tick)   # 이미 나와 있으면 바로 만든다(기다리지 않고 답한다)
+    if not skipped("reportwait"):                          # 대기 일을 다른 프로그램(Rust 판)이 맡으면 여기서는 돌지 않는다
+        asyncio.get_running_loop().run_in_executor(None, reports.wait_tick)   # 이미 나와 있으면 바로 만든다(기다리지 않고 답한다)
     return {"wait": st}
 
 
@@ -1962,6 +2092,7 @@ async def api_origin_put(body: dict):
                 if kind not in getattr(app.state, "skip", set()):
                     asyncio.create_task(run_one(kind))
             log.info("이 PC 에서 다시 수집한다")
+    runtime_write()
     return {**c, "collecting": _collecting()}
 
 
