@@ -87,14 +87,10 @@ function drawSnow() {
 /* 범례 옆 — 빗금 뜻(눈만 보기면 깊이 색) · 적설 표(많이 쌓인 곳부터, 산지는 ▲) · 관측 시각 */
 function snowLegend() {
   if (!snowOn()) return "";
-  const tm = /^\d{12}$/.test(SNOW.tm || "") ? `관측 ${SNOW.tm.slice(8, 10)}:${SNOW.tm.slice(10)}` : "";
-  const n = (SNOW.stations || []).filter(s => s.sd > 0).length;
   return `<div class="snlg">
     ${snowOnly() ? `<div class="snsc">${SNOW_ST.map((t, i) => `<span><b style="background:${SNOW_COL[i]}"></b>${t}</span>`).join("")}<span>cm 쌓인 눈</span></div>` : ""}
-    <div class="sw" data-sk="snow" title="오른쪽 클릭 — 색 바꾸기"><b class="snk"></b>지금 눈이 오는 곳(실황)</div>
-    <div class="sw" data-sk="mix" title="오른쪽 클릭 — 색 바꾸기"><b class="snk m"></b>비와 눈이 섞여 오는 곳</div>
-    <div class="sw"><b class="snb">❄ cm</b>쌓인 눈 ${n ? `${n}곳(관측)` : "없음"}${!n && SNOW.alert?.length ? ` · 대설특보 ${SNOW.alert.join(" · ")}` : ""}</div>
-    <div class="note">${SNOW.sample ? "샘플 — 실제 관측이 아님" : `${tm}${tm ? " · " : ""}색은 범례를 오른쪽 클릭해 바꿉니다`}</div></div>`;
+    <div class="sw" data-sk="snow" title="오른쪽 클릭 — 색 바꾸기"><b class="snk"></b>눈</div>
+    <div class="sw" data-sk="mix" title="오른쪽 클릭 — 색 바꾸기"><b class="snk m"></b>눈/비</div></div>`;
 }
 /* 왼쪽 위 화면 단추(#mode) — 지금 오는 것(동네예보 실황 강수형태)을 한눈에.
    비만 · 아무것도 없음 🌧️ · 눈만 🌨️ · 비와 눈이 함께(또는 비/눈) 🌧️ 에 ❄ 배지. 폭염 화면은 ☀️ */

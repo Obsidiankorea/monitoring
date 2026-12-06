@@ -351,8 +351,9 @@ body.tools-auto.moving #tools { opacity: 1; pointer-events: auto; }
 #wsnow .snp text:not(.ic) { fill: #fff; }
 #wsnow .snp.hl rect { stroke: #fff; stroke-width: 2; } #wsnow .snp.hl circle { stroke: #fff; stroke-width: 2.4; }
 #wsnow .snp text:not(.ic) { fill: var(--ink); font: 700 1em var(--sans); dominant-baseline: auto; }
-#legend .snlg { position: absolute; left: 100%; bottom: 0; margin-left: 16px; display: grid; gap: 4px; padding: 8px 10px; white-space: nowrap;
+#legend .snlg { position: absolute; left: 100%; bottom: 0; margin-left: 12px; display: grid; gap: 3px; padding: 5px 9px; white-space: nowrap;
   background: color-mix(in oklab, var(--panel) 80%, transparent); border: 1px solid var(--line); border-radius: 8px; }
+#legend .snlg .sw { gap: 6px; font-size: 12px; font-weight: 600; } #legend .snlg .sw b.snk { width: 14px; height: 10px; }
 #legend .snk { width: 18px; height: 12px; border-radius: 3px; border: 1px solid var(--line); background: var(--sn-snow, #3DDC84); }
 #legend [data-sk] { cursor: context-menu; }
 #legend .snb { font: 700 11px var(--sans); color: #fff; background: #06101F; border: 1px solid var(--sn-snow, #3DDC84); border-radius: 6px; padding: 0 5px; }
