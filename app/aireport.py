@@ -25,7 +25,7 @@ _TTL: dict = {}
 
 def _cached(key, fn, ttl=120):
     hit = _TTL.get(key)
-    if hit and time.time() - hit[0] < ttl:
+    if hit and time.time() - hit[0] < ttl and not ai.nocache():
         return hit[1]
     v = fn()
     _TTL[key] = (time.time(), v)

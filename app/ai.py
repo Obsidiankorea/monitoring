@@ -470,6 +470,8 @@ def _lookup():
     """위키 우려지역 조회 — CSV 가 바뀌지 않았으면 시군마다 한 번만 읽는다(보고 한 번에 18 시군을 본다)."""
     def fn(vault, sigun, emd=None, kind="all"):
         csv = Path(vault) / "data" / "인명피해 우려지역.csv"
+        if nocache():
+            return _lookup_fn()(vault, sigun, emd, kind)
         key = (str(vault), sigun, emd, kind, csv.stat().st_mtime if csv.exists() else 0)
         if key not in _LK:
             if len(_LK) > 256:
@@ -481,6 +483,13 @@ def _lookup():
 
 _GET: dict = {}
 _CLIENT: httpx.Client | None = None
+
+
+def nocache() -> bool:
+    """GN_AI_NOCACHE=1 이면 상황판단 묶음의 시간 기억(자기 호출 30초 · 우려지역 · 판정 60/150초 · 근접 목록 · 보고 120초)을 쓰지 않는다 —
+    매번 지금 값으로 센다. Rust 판(gn-monitor-rs)이 같은 입력으로 같은 답을 내려면 이 기억이 없어야 한다(state/runtime.json 의 ai_nocache).
+    없으면(기본) 오늘과 같다. 위키 목록 · 판정값 CSV 의 짧은 기억은 그대로(비우기 · mtime 으로 맞춘다)."""
+    return os.environ.get("GN_AI_NOCACHE") == "1"
 
 
 def _client() -> httpx.Client:
@@ -496,11 +505,13 @@ def _get(base: str, path: str, **params) -> dict:
     import time as _t
     key = (base, path, tuple(sorted(params.items())))
     hit = _GET.get(key)
-    if hit and _t.time() - hit[0] < 30:
+    if hit and _t.time() - hit[0] < 30 and not nocache():
         return hit[1]
     r = _client().get(f"{base}{path}", params=params)
     r.raise_for_status()
     j = r.json()
+    if nocache():
+        return j
     if len(_GET) > 64:
         _GET.clear()
     _GET[key] = (_t.time(), j)

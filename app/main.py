@@ -171,6 +171,12 @@ _RT_LOCK = threading.Lock()
 _RT = {"on": False}                  # 서버로 떴을 때만(lifespan) 쓴다 — 시험(TestClient) · 도구가 import 해도 파일을 만들지 않게
 
 
+def ai_nocache() -> bool:
+    """상황판단 묶음의 시간 기억을 껐나(GN_AI_NOCACHE=1, app/ai.nocache) — runtime.json 에 적어 Rust 판이 보고 답한다."""
+    from . import ai
+    return ai.nocache()
+
+
 def runtime_write() -> None:
     """이 프로세스만 아는 값 → state/runtime.json(Rust 판이 /api/status · /api/origin · /api/snaps 를 같게 답하게).
     at 은 쓴 시각(초) — 30초마다 다시 쓴다(읽는 쪽은 오래된 파일을 믿지 않는다). 못 쓰면 조용히 넘어간다."""
@@ -179,7 +185,7 @@ def runtime_write() -> None:
         return
     d = {"v": 1, "pid": os.getpid(), "at": _t.time(), "reports_busy": REP_BUSY["n"], "collecting": _collecting(),
          "demo": config.DEMO, "snap": config.SNAP, "state": str(config.STATE), "snaps_dir": str(config.SNAPS),
-         "snaps_job": snaps.JOB}
+         "snaps_job": snaps.JOB, "ai_nocache": ai_nocache()}
     try:
         text = json.dumps(d, ensure_ascii=False, allow_nan=False)
     except (TypeError, ValueError):                         # 굳히기 결과(meta)를 JSON 글로 못 쓴다 — 읽는 쪽은 그 칸을 모른다고 본다
@@ -283,6 +289,8 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(_demo_events())
     # 다른 프로그램(Rust 판)과 나눠 보는 상태 파일 · DB 설정 다시 읽기 — 수집기를 끈 개발용(NO_COLLECT)에서도
     sync_settings()
+    if ai_nocache():
+        log.info("상황판단 묶음 시간 기억 끔(GN_AI_NOCACHE=1) — 판정 · 상황 · 근접 · 보고를 요청마다 새로 센다")
     _RT["on"] = True
     snaps.ON_JOB = runtime_write
     shared = asyncio.create_task(_shared_loop())

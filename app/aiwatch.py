@@ -104,7 +104,7 @@ SNAP_TTL = 120          # 화면이 몇 초마다 물어도 이만큼은 같은 
 def snapshot(base: str) -> dict:
     """화면용 — 지금 기준에 가까워졌거나 넘은 곳(텔레그램 켜고 끄는 것과 무관). 시군별로 묶어 센 것 먼저."""
     now_t = time.time()
-    if _SNAP["v"] is not None and now_t - _SNAP["t"] < SNAP_TTL:
+    if _SNAP["v"] is not None and now_t - _SNAP["t"] < SNAP_TTL and not ai.nocache():
         return _SNAP["v"]
     found = _scan(base)
     items = [{"sigun": x[0], "emd": x[1], "fam": x[2], "stage": x[3], "rule": x[4], "st": st,

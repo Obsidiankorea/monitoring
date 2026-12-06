@@ -122,6 +122,8 @@ def _pred_lv(sl: dict) -> int | None:
 
 
 def _sit(sg: str, base: str, k: float, basis: str, add: tuple = (0.0, 0.0)) -> dict:
+    if ai.nocache():
+        return ai.situation(sg, base, k, basis, *add)
     key = (sg, base, k, basis, add)
     hit = _C.get(key)
     if hit and time.time() - hit[0] < TTL:
@@ -397,7 +399,8 @@ def _one(key: tuple, fresh: bool) -> dict:
         lk = _BL.setdefault(key, threading.Lock())
     with lk:
         hit = _BC.get(key)
-        if hit and (hit[0] >= asked or (not fresh and asked - hit[0] < BTTL)):
+        # GN_AI_NOCACHE=1 — 이 요청이 온 뒤에 센 것만(같이 온 요청끼리는 한 번 센다)
+        if hit and (hit[0] >= asked or (not fresh and not ai.nocache() and asked - hit[0] < BTTL)):
             return hit[1]
         v = build(*key)
         with _BG:
